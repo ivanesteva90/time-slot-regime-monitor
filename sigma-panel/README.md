@@ -13,11 +13,20 @@ El panel y compilador no requieren instalación de dependencias.
 Sigma con la sesión ya iniciada, desde la consola o un marcador compatible. Recorre
 vistas DOM, sin APIs ocultas ni credenciales, y descarga el corte compilado. La
 navegación automática depende de la interfaz y la política del navegador: está
-preparada, pero todavía no se ha validado de extremo a extremo en Sigma. La captura
-guiada del chat continúa siendo el método verificado.
+probada en una sesión real mediante el adaptador CUA del chat: el mismo flujo de
+producción recorrió 12 mapas y 12 pestañas y verificó los 34 controles utilizados.
+El arranque independiente desde consola/marcador aún no está verificado en el
+navegador integrado. No equivale a una conexión permanente ni a una captura
+programada en la nube.
 
 El compilador sí se comprobó con una captura real: doce vistas, 31 strikes y
-372 literales. Conserva los datos brutos, las horas y las discrepancias. También
+372 literales. La prueba posterior al cierre del 2 de diciembre capturó
+17:05:03–17:05:21 ET: 12/12 mapas, 12/12 pestañas visitadas, 11 listas y Predictions
+con `market_closed`. No se presenta como una captura intradía completa. Conserva
+los datos brutos, las horas, las identidades observadas y las discrepancias.
+Los mapas requieren controles activos, vencimiento verificado en cada vista,
+transición de tabla y dos lecturas coherentes; una transición ambigua aborta.
+Una pestaña incompleta queda marcada y nunca hereda la anterior. También
 está disponible `compile.html` (compilar un bundle en el navegador) o el CLI:
 
 ```sh

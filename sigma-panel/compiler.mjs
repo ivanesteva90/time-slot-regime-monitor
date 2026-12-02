@@ -31,6 +31,9 @@ export function compileBundle(bundle){
   if(!bundle||typeof bundle!=='object'||!bundle.date||!bundle.expiration)throw Error('El bundle requiere fecha y vencimiento explícitos.');
   const date=bundle.date,expiration=bundle.expiration;
   if(expiration!==date||bundle.selection?.expiration!==expiration||bundle.selection?.symbol!=='SPX')throw Error('Vencimiento 0DTE, fecha de sesión y selección observada no coinciden.');
+  const strict=bundle.capture_protocol==='sigma-dom-v2';
+  const requiredSections=['Positioning & Levels','Flow Dashboard','Flow & Volatility','📐 Volatility','Options Flow','🔎 Screener','📰 Report','Dark Pool','Interval Map','📅 History','🗺️ Market','🎱 Predictions'];
+  if(strict&&requiredSections.some(name=>!bundle.sections?.[name]))throw Error('Recorrido incompleto: falta registrar una pestaña requerida.');
   const chartText=bundle.charts?.text??'',chartTime=iso(bundle.charts?.captured_at);
   const spx=numberAt(chartText,"Standard & Poor's 500\\s*"+NUMBER);
   if(!(spx>0))throw Error('No se encontró la etiqueta de precio SPX en Charts. No se utiliza el cierre de vela como sustituto.');
@@ -39,6 +42,11 @@ export function compileBundle(bundle){
   for(const view of bundle.maps){
     const greek=names[view.greek]??view.greek,basis=view.basis==='Vol. today'?'Vol':view.basis;
     if(!GREEKS.includes(greek)||!['OI','Vol'].includes(basis)||seen.has(greek+'/'+basis))throw Error('Vista de griegas desconocida o duplicada.');seen.add(greek+'/'+basis);iso(view.captured_at);
+    if(strict){
+      const evidence=view.observation,parts=date.split('-').map(Number),month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parts[1]-1];
+      const expectedGreek=Object.keys(names).find(key=>names[key]===greek),expectedBasis=basis==='Vol'?'Vol. today':'OI';
+      if(evidence?.greek!==expectedGreek||evidence?.basis!==expectedBasis||evidence.state!=='ready'||evidence.stable_reads<2||!['already_selected','loading_then_ready','table_changed'].includes(evidence.table_transition)||!['Heat Map',expectedGreek,expectedBasis].every(x=>evidence.active_controls?.includes(x))||!new RegExp('^'+month+'\\s+'+parts[2]+'\\s*\\(0DTE\\)$','i').test(evidence.expiration_column??''))throw Error('Mapa sin identidad, transición o vencimiento acreditados: '+greek+'/'+basis);
+    }
     const captureDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(view.captured_at));
     if(captureDate!==date)throw Error('La fecha ET de captura del mapa no coincide con la sesión 0DTE.');
     if(!Array.isArray(view.rows)||!view.rows.length)throw Error('Mapa vacío: '+greek+'/'+basis);
@@ -53,6 +61,11 @@ export function compileBundle(bundle){
   const f=textOf(bundle,'Flow Dashboard'),of=textOf(bundle,'Options Flow'),report=textOf(bundle,'📰 Report'),dark=textOf(bundle,'Dark Pool'),flowVol=textOf(bundle,'Flow & Volatility'),surface=textOf(bundle,'📐 Volatility'),interval=textOf(bundle,'Interval Map'),market=textOf(bundle,'🗺️ Market'),position=textOf(bundle,'Positioning & Levels'),screener=textOf(bundle,'🔎 Screener');
   const calls=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Calls\\s*',1e9),puts=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Puts\\s*',1e9),total=amountAt(of,'TOTAL PREMIUM\\s*',1e9);
   const inconsistencies=[];
+  const coverage=Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:s.observation?.state==='ready'?'observed':s.observation?.state??state(s.text),identity_verified:s.observation?.identity_verified===true}]));
+  const ready=requiredSections.filter(k=>coverage[k]?.identity_verified&&coverage[k].state==='observed').length;
+  const captureCoverage={protocol:bundle.capture_protocol??'legacy_unverified',maps_verified:strict?views.length:0,sections_visited:requiredSections.filter(k=>coverage[k]).length,sections_ready:ready,complete:strict&&ready===requiredSections.length};
+  if(!captureCoverage.complete)inconsistencies.push('Cobertura: '+captureCoverage.maps_verified+'/12 mapas verificados; '+captureCoverage.sections_visited+'/12 pestañas visitadas, '+ready+'/12 con identidad y carga completas. Consultar estados parciales.');
+  for(const [name,s] of Object.entries(coverage))if(s.state==='market_closed')inconsistencies.push(name+': Sigma muestra Market Closed; sin predicción actual.');
   if(calls!==null&&puts!==null&&total!==null&&Math.abs(calls+puts-total)>.03)inconsistencies.push('Options Flow: calls '+calls+'B + puts '+puts+'B no coincide con total mostrado '+total+'B; no reconciliado ni corregido.');
   const updated=surface.match(/Updated:\s*([^·\n]+)/)?.[1]?.trim()??null;
   const clock=updated?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i),surfaceTime=bundle.sections?.['📐 Volatility']?.captured_at;
@@ -76,9 +89,9 @@ export function compileBundle(bundle){
     market:{capture_et_approx:et(bundle.sections?.['🗺️ Market']?.captured_at??chartTime),level_asof:market.match(/Levels from the ([^:]+) close/)?.[1]?market.match(/Levels from the ([^:]+) close/)[1]+' close':'No verificado',spx_regime_label:market.match(/SPX\s*(?:Ⓘ\s*)?Γ([+−-])/)?.[1]==='+'?'Gamma positivo':'Gamma negativo/no verificado',spx_flip:numberAt(market,'SPX\\s*(?:Ⓘ\\s*)?Γ[+−-]\\s*flip '+NUMBER),spx_gex:market.match(/SPX\t[^\n]+\n\s*\$([−-]?[\d.]+[MBK])/)?.[1]??null,note:'Niveles del cierre previo y otro universo; no alimentar con ellos el precio o los niveles 0DTE actuales.'},
     positioning_levels:{captured_at:bundle.sections?.['Positioning & Levels']?.captured_at??null,metric:position.match(/Net (\w+) by strike/)?.[1]??null,basis:position.includes("by strike · today's volume")?'Volumen de hoy':null,spot:numberAt(position,'SPOT\\s*'+NUMBER),gamma_flip:numberAt(position,'γ Flip\\s*'+NUMBER),call_wall:numberAt(position,'Call Wall\\s*'+NUMBER),put_wall:numberAt(position,'Put Wall\\s*'+NUMBER),note:'Panel por su propia selección y hora, separado de Heat Map OI.'},
     screener:{captured_at:bundle.sections?.['🔎 Screener']?.captured_at??null,state:state(screener),results:null},
-    predictions:{captured_at:bundle.sections?.['🎱 Predictions']?.captured_at??null,state:state(textOf(bundle,'🎱 Predictions')),note:'Resultados del modelo de Sigma, no probabilidades verificadas ni instrucciones de operación.'},
-    section_coverage:Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:state(s.text)}])),
+    predictions:{captured_at:bundle.sections?.['🎱 Predictions']?.captured_at??null,state:bundle.sections?.['🎱 Predictions']?.observation?.state??state(textOf(bundle,'🎱 Predictions')),note:'Resultados del modelo de Sigma, no probabilidades verificadas ni instrucciones de operación.'},
+    section_coverage:coverage,capture_coverage:captureCoverage,
     quality:{data_badge:bundle.provider_status?.data_badge??null,notice:bundle.provider_status?.notice??null,automatic_updates:false,synchronization:'Corte compuesto de capturas secuenciales, con cabeceras y métricas cambiantes.',inconsistencies,session_state:new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}).format(latestAt)>='16:00'?'Incluye lectura posterior a 16:00 ET; no cierre oficial acreditado':'Lecturas anteriores a 16:00 ET'},
-    raw_evidence:cleanRaw(bundle),orders_sent:0,compiler_version:'1.0.1'};
+    raw_evidence:cleanRaw(bundle),orders_sent:0,compiler_version:'1.1.0'};
   return validateSnapshot(snapshot);
 }

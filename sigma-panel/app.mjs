@@ -127,6 +127,7 @@ function render() {
     ['Captura y lectura','La captura pertenece al archivo. La hora de lectura del dispositivo aparece arriba y no sustituye la fecha del mercado.'],
     ['Mapas',`${data.map_capture_utc_start??'Inicio sin hora exacta'} → ${data.map_capture_utc_end??'Fin sin hora exacta'}. ${data.map_scope??'Alcance no verificado.'}`],
     ['Sincronización',data.quality?.synchronization??'Capturas simultáneas no acreditadas.'],
+    ['Cobertura',data.capture_coverage?`${data.capture_coverage.maps_verified}/12 mapas verificados; ${data.capture_coverage.sections_visited}/12 pestañas visitadas, ${data.capture_coverage.sections_ready}/12 completas.`:'Recorrido automático sin acreditar en este corte.'],
     ['Conexión',`Este sitio no se conecta a SigmaTrade. Etiqueta registrada: ${data.quality?.data_badge??'sin dato'}. Aviso registrado: ${data.quality?.notice??'sin aviso documentado'}. Son textos del corte, no una conexión activa.`],
     ['Flow',`${data.flow_dashboard?.capture_et_approx??'Hora no verificada'} ET; ${data.flow_dashboard?.coverage??'ventana no verificada'}. ${data.options_flow?.scope??'Alcance de Options Flow sin verificar.'}`],
     ['Market / cierre anterior',`${data.market?.level_asof??'Fecha no verificada'}. ${data.market?.note??'No mezclar con 0DTE actual sin verificar universo.'}`],

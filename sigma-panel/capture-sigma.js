@@ -198,6 +198,9 @@ function compileBundle(bundle){
   if(!bundle||typeof bundle!=='object'||!bundle.date||!bundle.expiration)throw Error('El bundle requiere fecha y vencimiento explícitos.');
   const date=bundle.date,expiration=bundle.expiration;
   if(expiration!==date||bundle.selection?.expiration!==expiration||bundle.selection?.symbol!=='SPX')throw Error('Vencimiento 0DTE, fecha de sesión y selección observada no coinciden.');
+  const strict=bundle.capture_protocol==='sigma-dom-v2';
+  const requiredSections=['Positioning & Levels','Flow Dashboard','Flow & Volatility','📐 Volatility','Options Flow','🔎 Screener','📰 Report','Dark Pool','Interval Map','📅 History','🗺️ Market','🎱 Predictions'];
+  if(strict&&requiredSections.some(name=>!bundle.sections?.[name]))throw Error('Recorrido incompleto: falta registrar una pestaña requerida.');
   const chartText=bundle.charts?.text??'',chartTime=iso(bundle.charts?.captured_at);
   const spx=numberAt(chartText,"Standard & Poor's 500\\s*"+NUMBER);
   if(!(spx>0))throw Error('No se encontró la etiqueta de precio SPX en Charts. No se utiliza el cierre de vela como sustituto.');
@@ -206,6 +209,11 @@ function compileBundle(bundle){
   for(const view of bundle.maps){
     const greek=names[view.greek]??view.greek,basis=view.basis==='Vol. today'?'Vol':view.basis;
     if(!GREEKS.includes(greek)||!['OI','Vol'].includes(basis)||seen.has(greek+'/'+basis))throw Error('Vista de griegas desconocida o duplicada.');seen.add(greek+'/'+basis);iso(view.captured_at);
+    if(strict){
+      const evidence=view.observation,parts=date.split('-').map(Number),month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parts[1]-1];
+      const expectedGreek=Object.keys(names).find(key=>names[key]===greek),expectedBasis=basis==='Vol'?'Vol. today':'OI';
+      if(evidence?.greek!==expectedGreek||evidence?.basis!==expectedBasis||evidence.state!=='ready'||evidence.stable_reads<2||!['already_selected','loading_then_ready','table_changed'].includes(evidence.table_transition)||!['Heat Map',expectedGreek,expectedBasis].every(x=>evidence.active_controls?.includes(x))||!new RegExp('^'+month+'\\s+'+parts[2]+'\\s*\\(0DTE\\)$','i').test(evidence.expiration_column??''))throw Error('Mapa sin identidad, transición o vencimiento acreditados: '+greek+'/'+basis);
+    }
     const captureDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(view.captured_at));
     if(captureDate!==date)throw Error('La fecha ET de captura del mapa no coincide con la sesión 0DTE.');
     if(!Array.isArray(view.rows)||!view.rows.length)throw Error('Mapa vacío: '+greek+'/'+basis);
@@ -220,6 +228,11 @@ function compileBundle(bundle){
   const f=textOf(bundle,'Flow Dashboard'),of=textOf(bundle,'Options Flow'),report=textOf(bundle,'📰 Report'),dark=textOf(bundle,'Dark Pool'),flowVol=textOf(bundle,'Flow & Volatility'),surface=textOf(bundle,'📐 Volatility'),interval=textOf(bundle,'Interval Map'),market=textOf(bundle,'🗺️ Market'),position=textOf(bundle,'Positioning & Levels'),screener=textOf(bundle,'🔎 Screener');
   const calls=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Calls\\s*',1e9),puts=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Puts\\s*',1e9),total=amountAt(of,'TOTAL PREMIUM\\s*',1e9);
   const inconsistencies=[];
+  const coverage=Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:s.observation?.state==='ready'?'observed':s.observation?.state??state(s.text),identity_verified:s.observation?.identity_verified===true}]));
+  const ready=requiredSections.filter(k=>coverage[k]?.identity_verified&&coverage[k].state==='observed').length;
+  const captureCoverage={protocol:bundle.capture_protocol??'legacy_unverified',maps_verified:strict?views.length:0,sections_visited:requiredSections.filter(k=>coverage[k]).length,sections_ready:ready,complete:strict&&ready===requiredSections.length};
+  if(!captureCoverage.complete)inconsistencies.push('Cobertura: '+captureCoverage.maps_verified+'/12 mapas verificados; '+captureCoverage.sections_visited+'/12 pestañas visitadas, '+ready+'/12 con identidad y carga completas. Consultar estados parciales.');
+  for(const [name,s] of Object.entries(coverage))if(s.state==='market_closed')inconsistencies.push(name+': Sigma muestra Market Closed; sin predicción actual.');
   if(calls!==null&&puts!==null&&total!==null&&Math.abs(calls+puts-total)>.03)inconsistencies.push('Options Flow: calls '+calls+'B + puts '+puts+'B no coincide con total mostrado '+total+'B; no reconciliado ni corregido.');
   const updated=surface.match(/Updated:\s*([^·\n]+)/)?.[1]?.trim()??null;
   const clock=updated?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i),surfaceTime=bundle.sections?.['📐 Volatility']?.captured_at;
@@ -243,10 +256,10 @@ function compileBundle(bundle){
     market:{capture_et_approx:et(bundle.sections?.['🗺️ Market']?.captured_at??chartTime),level_asof:market.match(/Levels from the ([^:]+) close/)?.[1]?market.match(/Levels from the ([^:]+) close/)[1]+' close':'No verificado',spx_regime_label:market.match(/SPX\s*(?:Ⓘ\s*)?Γ([+−-])/)?.[1]==='+'?'Gamma positivo':'Gamma negativo/no verificado',spx_flip:numberAt(market,'SPX\\s*(?:Ⓘ\\s*)?Γ[+−-]\\s*flip '+NUMBER),spx_gex:market.match(/SPX\t[^\n]+\n\s*\$([−-]?[\d.]+[MBK])/)?.[1]??null,note:'Niveles del cierre previo y otro universo; no alimentar con ellos el precio o los niveles 0DTE actuales.'},
     positioning_levels:{captured_at:bundle.sections?.['Positioning & Levels']?.captured_at??null,metric:position.match(/Net (\w+) by strike/)?.[1]??null,basis:position.includes("by strike · today's volume")?'Volumen de hoy':null,spot:numberAt(position,'SPOT\\s*'+NUMBER),gamma_flip:numberAt(position,'γ Flip\\s*'+NUMBER),call_wall:numberAt(position,'Call Wall\\s*'+NUMBER),put_wall:numberAt(position,'Put Wall\\s*'+NUMBER),note:'Panel por su propia selección y hora, separado de Heat Map OI.'},
     screener:{captured_at:bundle.sections?.['🔎 Screener']?.captured_at??null,state:state(screener),results:null},
-    predictions:{captured_at:bundle.sections?.['🎱 Predictions']?.captured_at??null,state:state(textOf(bundle,'🎱 Predictions')),note:'Resultados del modelo de Sigma, no probabilidades verificadas ni instrucciones de operación.'},
-    section_coverage:Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:state(s.text)}])),
+    predictions:{captured_at:bundle.sections?.['🎱 Predictions']?.captured_at??null,state:bundle.sections?.['🎱 Predictions']?.observation?.state??state(textOf(bundle,'🎱 Predictions')),note:'Resultados del modelo de Sigma, no probabilidades verificadas ni instrucciones de operación.'},
+    section_coverage:coverage,capture_coverage:captureCoverage,
     quality:{data_badge:bundle.provider_status?.data_badge??null,notice:bundle.provider_status?.notice??null,automatic_updates:false,synchronization:'Corte compuesto de capturas secuenciales, con cabeceras y métricas cambiantes.',inconsistencies,session_state:new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}).format(latestAt)>='16:00'?'Incluye lectura posterior a 16:00 ET; no cierre oficial acreditado':'Lecturas anteriores a 16:00 ET'},
-    raw_evidence:cleanRaw(bundle),orders_sent:0,compiler_version:'1.0.1'};
+    raw_evidence:cleanRaw(bundle),orders_sent:0,compiler_version:'1.1.0'};
   return validateSnapshot(snapshot);
 }
 
@@ -264,44 +277,109 @@ function normalizeVisibleStrike(value) {
   return strike;
 }
 
-async function captureVisibleSigma(expiration, date) {
-  if(location.hostname!=='web.sigma.trade'||!location.pathname.startsWith('/terminal'))throw Error('Ejecuta el capturador dentro del terminal de SigmaTrade.');
+const SIGMA_SECTIONS = [
+  ['Positioning & Levels','Levels map'],['Flow Dashboard','Net Flow'],
+  ['Flow & Volatility','Volume — Calls & Puts'],['📐 Volatility','IV 30D'],
+  ['Options Flow','Options Flow — SPX'],['🔎 Screener','Contract screener'],
+  ['📰 Report','Report for'],['Dark Pool','Dark Pool —'],
+  ['Interval Map','Interval Map —'],['📅 History','SPX daily history'],
+  ['🗺️ Market','Market map'],['🎱 Predictions','Projection cone by horizon']
+];
+
+// Solo DOM visible. Esta misma lectura se usa desde el adaptador CUA de prueba.
+function readVisibleSigmaDocument() {
+  const text=document.body.innerText;
+  const buttons=[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length);
+  return {
+    url:location.href,text,
+    active:buttons.filter(b=>b.getAttribute('aria-pressed')==='true'||b.getAttribute('aria-selected')==='true'||/(?:^|\s)[\w-]*_active__/.test(b.className)).map(b=>b.textContent.replace(/\s+/g,' ').trim()),
+    table:[...document.querySelectorAll('table tr')].map(r=>[...r.querySelectorAll('th,td')].slice(0,2).map(c=>c.textContent.trim())),
+    table_signature:document.querySelector('table')?.innerText??'',
+    captured_at:new Date().toISOString()
+  };
+}
+
+// El recorrido no depende de APIs privadas ni de una herramienta de control concreta.
+async function captureSigmaFlow(expiration, date, driver) {
+  const initial=await driver.read(),url=new URL(initial.url);
+  if(url.hostname!=='web.sigma.trade'||!url.pathname.startsWith('/terminal'))throw Error('Ejecuta el capturador dentro del terminal de SigmaTrade.');
   if(!/^\d{4}-\d\d-\d\d$/.test(expiration)||expiration!==date)throw Error('Este capturador requiere vencimiento 0DTE explícito, igual a la fecha de sesión.');
-  if(new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())!==date)throw Error('La fecha de sesión debe coincidir con hoy en Nueva York.');
-  const deadline=Date.now()+180000;
-  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const label=el=>el.textContent.replace(/\s+/g,' ').trim();
-  const visible=el=>!!el.getClientRects().length;
-  const text=()=>document.body.innerText;
-  const wait=async(predicate,timeout=10000)=>{const end=Math.min(deadline,Date.now()+timeout);while(Date.now()<end){if(predicate())return;await sleep(180)}throw Error('Sigma no terminó de mostrar la vista requerida. No se reemplazan datos faltantes.');};
-  const click=async name=>{if(Date.now()>deadline)throw Error('Límite de captura de 3 minutos alcanzado.');const matches=[...document.querySelectorAll('button')].filter(b=>visible(b)&&label(b)===name);if(matches.length!==1)throw Error('Control no único o no disponible: '+name);matches[0].click();await sleep(250);};
-  const header=()=>{const s=text();return s.slice(s.indexOf('SPOT SPX'),s.indexOf('Positioning & Levels'));};
-  const chartText=()=>{const s=text(),i=s.indexOf('Charts\nv2');return i>=0?s.slice(i+9):s.slice(s.indexOf('SPX\nStandard & Poor'));};
-  const section=()=>{const s=text();return s.split('How to read this')[1]??'';};
+  const now=()=>driver.now?.()??Date.now();
+  if(new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now()))!==date)throw Error('La fecha de sesión debe coincidir con hoy en Nueva York.');
+  const deadline=now()+180000;
+  const section=o=>o.text.split('How to read this')[1]??'';
+  const header=o=>{const s=o.text,start=s.indexOf('SPOT SPX'),end=s.indexOf('Positioning & Levels');return start>=0&&end>start?s.slice(start,end):'';};
+  const chartText=o=>{const s=o.text,i=s.indexOf('Charts\nv2');return i>=0?s.slice(i+9):s.slice(s.indexOf('SPX\nStandard & Poor'));};
+  const loading=o=>/\b(?:Loading|Building|Fetching)\b/i.test(section(o));
+  const click=async name=>{if(now()>=deadline)throw Error('Límite de captura de 3 minutos alcanzado.');await driver.click(name);};
+  const wait=async(predicate,timeout=10000)=>{
+    const end=Math.min(deadline,now()+timeout);let last=null;
+    while(now()<end){last=await driver.read();if(predicate(last))return last;await driver.pause(250);}
+    throw Error('Sigma no terminó de mostrar la vista requerida. No se reemplazan datos faltantes.');
+  };
   const dateParts=expiration.split('-').map(Number),month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dateParts[1]-1];
-  const bundle={date,expiration,maps:[],sections:{},selection:{symbol:'SPX',expiration,method:'Primera columna del Heat Map validada por etiqueta de fecha; sin acceso a APIs ocultas'}};
-  await click('Charts');await wait(()=>text().includes('SPX · 5m')&&/Standard & Poor.*\n[\d,]+\.\d+/s.test(text()));
-  bundle.charts={captured_at:new Date().toISOString(),text:chartText()};
-  await click('Greeks Exposure');await wait(()=>text().includes('EXPIRATIONS'));await click('Heat Map');await wait(()=>document.querySelector('table tr'));
-  const actualColumn=document.querySelector('table tr')?.querySelectorAll('th,td')[1]?.textContent.trim()??'';
-  if(!new RegExp(month+'\\s+'+dateParts[2]+'\\b','i').test(actualColumn)||!actualColumn.includes('0DTE'))throw Error('La primera columna del mapa no corresponde al 0DTE solicitado: '+actualColumn);
-  bundle.selection.expiration_column=actualColumn;
+  const verifyColumn=column=>{if(!new RegExp('^'+month+'\\s+'+dateParts[2]+'\\s*\\(0DTE\\)$','i').test(column))throw Error('La columna del mapa no corresponde al 0DTE solicitado: '+column);};
+  const bundle={date,expiration,capture_protocol:'sigma-dom-v2',maps:[],sections:{},selection:{symbol:'SPX',expiration,method:'Fecha de columna, controles activos y transición de tabla comprobados en cada mapa; dos lecturas coherentes'}};
+  await click('Charts');let o=await wait(o=>o.text.includes('SPX · 5m')&&/Standard & Poor.*\n[\d,]+\.\d+/s.test(o.text));
+  bundle.charts={captured_at:o.captured_at,text:chartText(o)};
+  await click('Greeks Exposure');await wait(o=>o.text.includes('EXPIRATIONS'));await click('Heat Map');await wait(o=>o.table.length>1&&o.active.includes('Heat Map'));
   for(const [greek,code] of [['Gamma (GEX)','GEX'],['Delta (DEX)','DEX'],['Vanna (VEX)','VEX'],['Charm','Charm'],['Volga','Volga'],['Speed','Speed']]){
-    await click(greek);
     for(const basis of ['OI','Vol. today']){
-      await click(basis);
-      await wait(()=>{const s=section().replace(/\s+/g,' ');return new RegExp(code+' Heatmap','i').test(s)&&(basis==='Vol. today'?s.includes("today's volume"):!s.includes("Heatmap · today's volume"))&&document.querySelectorAll('table tr').length>1});
-      const rows=[...document.querySelectorAll('table tr')].map(r=>[...r.querySelectorAll('th,td')].slice(0,2).map(c=>c.textContent.trim())).filter(r=>r.length===2&&/^\$\s*\d/.test(r[0])).map(r=>[normalizeVisibleStrike(r[0]),normalizeVisibleExposure(r[1])]);
-      bundle.maps.push({greek,basis,captured_at:new Date().toISOString(),rows,header:header()});
+      const before=await driver.read(),changed=!before.active.includes(greek)||!before.active.includes(basis);
+      if(!before.active.includes(greek))await click(greek);
+      if(!(await driver.read()).active.includes(basis))await click(basis);
+      let previous=null,stable=0,sawLoading=false;
+      o=await wait(current=>{
+        sawLoading||=loading(current)||current.table.length<2;
+        const s=section(current).replace(/\s+/g,' '),volume=s.includes("Heatmap · today's volume");
+        if(!current.active.includes('Heat Map')||!current.active.includes(greek)||!current.active.includes(basis)||!new RegExp(code+' Heatmap','i').test(s)||volume!==(basis==='Vol. today')||loading(current)||current.table.length<2){stable=0;return false;}
+        verifyColumn(current.table[0]?.[1]??'');
+        if(changed&&!sawLoading&&current.table_signature===before.table_signature){stable=0;return false;}
+        stable=current.table_signature===previous?stable+1:1;previous=current.table_signature;
+        return stable>=2;
+      });
+      const column=o.table[0][1];verifyColumn(column);
+      const rows=o.table.filter(r=>r.length===2&&/^\$\s*\d/.test(r[0])).map(r=>[normalizeVisibleStrike(r[0]),normalizeVisibleExposure(r[1])]);
+      if(!rows.length)throw Error('Mapa sin strikes verificables.');
+      bundle.maps.push({greek,basis,captured_at:o.captured_at,rows,header:header(o),observation:{greek,basis,expiration_column:column,active_controls:o.active.filter(x=>['Heat Map',greek,basis].includes(x)),stable_reads:stable,table_transition:!changed?'already_selected':sawLoading?'loading_then_ready':'table_changed',state:'ready'}});
+      driver.report?.({kind:'map',name:greek+'/'+basis,count:rows.length});
     }
   }
-  for(const name of ['Positioning & Levels','Flow Dashboard','Flow & Volatility','📐 Volatility','Options Flow','🔎 Screener','📰 Report','Dark Pool','Interval Map','📅 History','🗺️ Market','🎱 Predictions']){
-    await click(name);await sleep(450);if(/^\s*(Loading|Building|Fetching)/.test(section()))await sleep(1000);
-    bundle.sections[name]={captured_at:new Date().toISOString(),text:section(),header:header()};
+  bundle.selection.expiration_column=bundle.maps[0].observation.expiration_column;
+  for(const [name,identity] of SIGMA_SECTIONS){
+    await click(name);let last=null;
+    try{o=await wait(current=>{last=current;return current.active.includes(name)&&(section(current).includes(identity)||(name==='🎱 Predictions'&&section(current).includes('Predictions are available during market hours')))&&!loading(current);});}
+    catch(error){
+      if(now()>=deadline)throw error;
+      const verified=last?.active.includes(name)&&section(last).includes(identity);
+      bundle.sections[name]={captured_at:last?.captured_at??new Date(now()).toISOString(),text:verified?section(last):'',header:verified?header(last):'',observation:{identity,identity_verified:!!verified,state:verified?'loading_or_partial':'unavailable',reason:error.message}};
+      driver.report?.({kind:'section',name,state:bundle.sections[name].observation.state});continue;
+    }
+    const closed=name==='🎱 Predictions'&&section(o).includes('Predictions are available during market hours');
+    bundle.sections[name]={captured_at:o.captured_at,text:section(o),header:header(o),observation:{identity:closed?'Predictions are available during market hours':identity,identity_verified:true,state:closed?'market_closed':'ready'}};
+    driver.report?.({kind:'section',name,state:bundle.sections[name].observation.state});
   }
-  await click('Charts');await wait(()=>text().includes('SPX · 5m')&&text().includes('VWAP'));
-  bundle.charts={captured_at:new Date().toISOString(),text:chartText()};
+  await click('Charts');o=await wait(o=>o.text.includes('SPX · 5m')&&o.text.includes('VWAP')&&/Standard & Poor.*\n[\d,]+\.\d+/s.test(o.text));
+  // Las cotizaciones de la watchlist se cargan después del chart. Sin valor tras
+  // la espera, el compilador conserva VIX=null; nunca reutiliza un corte anterior.
+  try{o=await wait(current=>{o=current;return /CBOE VIX\s*[\d,]+\.\d+/.test(current.text);},5000);}catch(error){if(now()>=deadline)throw error;}
+  bundle.charts={captured_at:o.captured_at,text:chartText(o)};
+  bundle.coverage={maps_verified:bundle.maps.length,sections_visited:Object.keys(bundle.sections).length,sections_ready:Object.values(bundle.sections).filter(s=>s.observation.state==='ready').length};
+  bundle.coverage.complete=bundle.coverage.maps_verified===12&&bundle.coverage.sections_ready===SIGMA_SECTIONS.length;
   return bundle;
 }
 
-(async()=>{try{const expiration=prompt('Vencimiento 0DTE (YYYY-MM-DD):',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(!expiration)return;const raw=await captureVisibleSigma(expiration,expiration);const snapshot=compileBundle(raw);const blob=new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='sigma-spx-'+snapshot.date+'-'+snapshot.capture_window_et.slice(-8).replaceAll(':','')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);alert('Corte Sigma compilado. Cárgalo en el panel. No se enviaron datos ni órdenes.')}catch(e){alert('Captura detenida: '+e.message)}})();})();
+async function captureVisibleSigma(expiration,date) {
+  return captureSigmaFlow(expiration,date,{
+    read:async()=>readVisibleSigmaDocument(),
+    pause:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+    click:async name=>{
+      // La navegación principal de Sigma también expone controles con role=button.
+      const matches=[...document.querySelectorAll('button,[role="button"]')].filter(b=>b.getClientRects().length&&(b.textContent.replace(/\s+/g,' ').trim()===name||b.querySelector('[class*="scanner_analyticsTabLabel__"]')?.textContent.trim()===name));
+      if(matches.length!==1)throw Error('Control no único o no disponible: '+name);
+      matches[0].click();
+    }
+  });
+}
+
+(async()=>{try{const expiration=prompt('Vencimiento 0DTE (YYYY-MM-DD):',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(!expiration)return;const raw=await captureVisibleSigma(expiration,expiration);const snapshot=compileBundle(raw);const blob=new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='sigma-spx-'+snapshot.date+'-'+snapshot.capture_window_et.slice(-8).replaceAll(':','')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);alert('Corte Sigma compilado: '+snapshot.capture_coverage.maps_verified+'/12 mapas y '+snapshot.capture_coverage.sections_visited+'/12 pestañas; '+snapshot.capture_coverage.sections_ready+'/12 listas. Revisa los avisos del panel. No se enviaron datos ni órdenes.')}catch(e){alert('Captura detenida: '+e.message)}})();})();
