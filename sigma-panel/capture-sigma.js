@@ -1,0 +1,307 @@
+(()=>{const core=(()=>{const GREEKS = ['GEX', 'DEX', 'Vanna', 'Charm', 'Volga', 'Speed'];
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseExposure(text) {
+  if (typeof text !== 'string') throw new Error('La exposición debe conservar el literal de Sigma.');
+  const match = /^(-?\d+(?:\.\d+)?)([KMB]?)$/.exec(text.trim());
+  if (!match) throw new Error(`Exposición no reconocida: ${text.slice(0, 50)}`);
+  const value = Number(match[1]) * ({'': 1, K: 1e3, M: 1e6, B: 1e9}[match[2]]);
+  if (!Number.isFinite(value)) throw new Error('Exposición fuera de rango.');
+  return value;
+}
+
+function validDate(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
+    && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+}
+
+function checkTree(v, depth = 0) {
+  if (depth > 14) throw new Error('El archivo contiene demasiados niveles.');
+  if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('Hay valores no finitos.');
+  if (typeof v === 'string' && v.length > 12000) throw new Error('Un texto excede el tamaño permitido.');
+  if (v && typeof v === 'object') for (const [key, value] of Object.entries(v)) {
+    if (FORBIDDEN.has(key)) throw new Error('El archivo contiene una clave no permitida.');
+    checkTree(value, depth + 1);
+  }
+}
+
+function validateSnapshot(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Se esperaba un corte JSON de Sigma.');
+  checkTree(raw);
+  if (typeof raw.source !== 'string' || !/sigma\s*trade/i.test(raw.source)) throw new Error('La fuente debe ser SigmaTrade.');
+  if (/robinhood|yahoo|schwab|insiderfinance/i.test(raw.source)) throw new Error('Este panel admite cortes exclusivamente de SigmaTrade.');
+  if (!validDate(raw.date) || !validDate(raw.expiration)) throw new Error('Fecha de sesión y vencimiento explícitos requeridos.');
+  if (typeof raw.quote?.spx !== 'number' || !Number.isFinite(raw.quote.spx) || raw.quote.spx <= 0) throw new Error('Falta un precio SPX válido.');
+  if (!Array.isArray(raw.strikes) || raw.strikes.length < 1 || raw.strikes.length > 60
+    || raw.strikes.some(s => typeof s !== 'number' || !Number.isFinite(s) || s <= 0)
+    || new Set(raw.strikes).size !== raw.strikes.length) throw new Error('Strikes positivos y únicos requeridos (máximo 60).');
+  if (typeof raw.capture_window_et !== 'string' || !raw.capture_window_et.trim()) throw new Error('Falta la hora o ventana del corte.');
+  for (const key of ['charts', 'levels', 'maps', 'quality', 'flow_dashboard', 'options_flow', 'report', 'dark_pool', 'volatility', 'interval_map', 'market']) {
+    if (raw[key] != null && (typeof raw[key] !== 'object' || Array.isArray(raw[key]))) throw new Error(`Sección inválida: ${key}.`);
+  }
+  if (raw.headers != null && (!Array.isArray(raw.headers) || raw.headers.length > 50 || raw.headers.some(h => !h || typeof h !== 'object' || Array.isArray(h)))) throw new Error('Cabeceras inválidas.');
+  for (const frame of ['5m', '15m']) if (raw.charts?.[frame] != null && (typeof raw.charts[frame] !== 'object' || Array.isArray(raw.charts[frame]))) throw new Error(`Chart inválido: ${frame}.`);
+  let seriesCount = 0;
+  for (const greek of GREEKS) for (const basis of ['OI', 'Vol']) {
+    const values = raw.maps?.[greek]?.[basis];
+    if (values == null) continue;
+    if (!Array.isArray(values) || values.length !== raw.strikes.length) throw new Error(`Serie ${greek}/${basis} desalineada con los strikes.`);
+    for (const v of values) if (v !== null) parseExposure(v);
+    seriesCount++;
+  }
+  if (!seriesCount) throw new Error('El corte necesita al menos una serie de exposición.');
+  for (const key of ['map_capture_utc_start', 'map_capture_utc_end']) if (raw[key] != null
+    && (typeof raw[key] !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/.test(raw[key]) || !Number.isFinite(Date.parse(raw[key])))) throw new Error(`Hora inválida: ${key}.`);
+  if (raw.map_capture_utc_start && raw.map_capture_utc_end && Date.parse(raw.map_capture_utc_start) > Date.parse(raw.map_capture_utc_end)) throw new Error('El inicio del mapa es posterior a su fin.');
+  return structuredClone(raw);
+}
+
+function parseSnapshot(text) {
+  if (typeof text !== 'string' || new TextEncoder().encode(text).length > MAX_FILE_BYTES) throw new Error('El corte excede 2 MB.');
+  let raw;
+  try { raw = JSON.parse(text); } catch { throw new Error('El archivo no contiene JSON válido.'); }
+  return validateSnapshot(raw);
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])]));
+  return value;
+}
+
+class SnapshotStore {
+  current = null;
+  fingerprint = null;
+  load(text) {
+    const next = parseSnapshot(text);
+    const fingerprint = JSON.stringify(canonical(next));
+    const changed = fingerprint !== this.fingerprint;
+    this.current = next;
+    this.fingerprint = fingerprint;
+    return {snapshot: next, changed};
+  }
+}
+
+function finite(v) { return typeof v === 'number' && Number.isFinite(v); }
+function format(v, max = 2) { return finite(v) ? new Intl.NumberFormat('en-US', {maximumFractionDigits: max}).format(v) : 'Sin dato'; }
+function signed(v) { return finite(v) ? (v > 0 ? '+' : '') + format(v) : 'Sin dato'; }
+function compact(v) {
+  if (!finite(v)) return 'Sin dato';
+  const a = Math.abs(v);
+  return a >= 1e9 ? format(v / 1e9) + 'B' : a >= 1e6 ? format(v / 1e6) + 'M' : a >= 1e3 ? format(v / 1e3) + 'K' : format(v);
+}
+
+function profile(data, greek, basis) {
+  const values = data.maps?.[greek]?.[basis];
+  if (!values) return [];
+  return data.strikes.map((strike, i) => ({strike, literal: values[i], value: values[i] === null ? null : parseExposure(values[i])})).sort((a, b) => a.strike - b.strike);
+}
+
+function strongest(data, greek, basis) {
+  return profile(data, greek, basis).filter(r => r.value !== null).reduce((best, r) => !best || Math.abs(r.value) > Math.abs(best.value) ? r : best, null);
+}
+
+function signTransitions(rows) {
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i];
+    if (a.value !== null && b.value !== null && a.value * b.value < 0) out.push([a.strike, b.strike]);
+  }
+  return out;
+}
+
+const DEFINITIONS = {
+  GEX: ['¿Dónde cambia la respuesta de delta al precio?', 'Gamma mide el cambio de delta con el precio. Un GEX positivo puede favorecer amortiguación bajo los supuestos del proveedor; no demuestra un rango ni garantiza un techo.'],
+  DEX: ['¿Dónde está la exposición delta calculada?', 'Describe sensibilidad al precio. El signo no prueba compras nuevas ni la dirección de las coberturas reales.'],
+  Vanna: ['¿Qué ocurre con delta si cambia la IV?', 'Relaciona delta y volatilidad implícita. Para traducirlo a presión compradora o vendedora faltan inventarios, movimiento de IV y convención del modelo.'],
+  Charm: ['¿Cómo cambia delta por el paso del tiempo?', 'Es sensibilidad al tiempo. Cerca del vencimiento merece vigilancia, pero Charm positivo no significa que el SPX deba subir. Escala temporal no verificada.'],
+  Volga: ['¿Cómo cambia vega si cambia la IV?', 'Describe sensibilidad no lineal a volatilidad, no una dirección del índice. Sus magnitudes no se suman a las de otras griegas.'],
+  Speed: ['¿Cómo cambia gamma al moverse el precio?', 'La respuesta de gamma puede modificarse al cruzar un strike. Speed no mide la velocidad del precio ni predice su dirección.'],
+};
+
+function translateProfile(data, greek, basis) {
+  const rows = profile(data, greek, basis), best = strongest(data, greek, basis);
+  const crossings = signTransitions(rows);
+  return {question: DEFINITIONS[greek][0], meaning: DEFINITIONS[greek][1],
+    observation: best ? `Mayor magnitud entre los strikes cargados: ${format(best.strike)} · ${best.literal}.` : 'Sin valores observados para esta base.',
+    transition: crossings.length ? 'Cambio de signo entre ' + crossings.map(([a, b]) => `${format(a)} y ${format(b)}`).join('; ') + '. No es una señal de entrada.' : 'No se observa cambio de signo entre los valores consecutivos disponibles.',
+    basis: basis === 'OI' ? 'OI: contratos abiertos reportados; no equivale a actividad nueva de hoy.' : 'Volumen: actividad acumulada; no acredita inventario abierto ni compras netas.'};
+}
+
+function levelRows(d) {
+  const items = [['Flip OI', d.levels?.flip_oi], ['Put wall OI', d.levels?.put_wall_oi], ['VWAP 5m', d.charts?.['5m']?.vwap], ['Flip volumen', d.levels?.flip_volume], ['SMA8 5m', d.charts?.['5m']?.sma8], ['GEX vol. local', strongest(d, 'GEX', 'Vol')?.strike], ['Call wall OI', d.levels?.call_wall_oi]];
+  return items.filter(([, value]) => finite(value)).map(([name, value]) => ({name, value, distance: Math.round((value - d.quote.spx) * 100) / 100}));
+}
+
+function freshness(d, now = Date.now()) {
+  const stamp = d.map_capture_utc_end;
+  if (!stamp) return {label: 'Antigüedad exacta desconocida', tone: 'warn'};
+  const minutes = (now - Date.parse(stamp)) / 60000;
+  if (minutes < -2) return {label: 'Hora del mapa futura: revisar reloj o corte', tone: 'bad'};
+  const age = Math.max(0, Math.floor(minutes));
+  return {label: `Mapa capturado hace ${age < 60 ? age + ' min' : Math.floor(age / 60) + ' h ' + age % 60 + ' min'} · demás secciones pueden tener otras horas`, tone: minutes > 15 ? 'warn' : 'neutral'};
+}
+
+function overview(d) {
+  const v5 = d.charts?.['5m']?.vwap, v15 = d.charts?.['15m']?.vwap, spot = d.quote.spx;
+  const both = finite(v5) && finite(v15);
+  const where = both ? (spot > Math.max(v5, v15) ? 'Precio sobre ambos VWAP' : spot < Math.min(v5, v15) ? 'Precio bajo ambos VWAP' : 'Precio entre los VWAP') : 'Ubicación frente a VWAP incompleta';
+  return {title: `${where}; confirmar con cierres`, detail: both ? `SPX está ${signed(spot - v5)} puntos frente a VWAP 5m y ${signed(spot - v15)} frente a VWAP 15m. Las leyendas del corte no acreditan velas cerradas.` : 'Faltan referencias para evaluar esta relación. No se sustituyen por cero.'};
+}
+
+function crossReadings(d) {
+  const h = d.headers?.at(-1), f = d.flow_dashboard, o = d.options_flow, r = d.report, dark = d.dark_pool, iv = d.volatility, market = d.market;
+  const vwap = [d.charts?.['5m']?.vwap, d.charts?.['15m']?.vwap].filter(finite);
+  const gexOI = strongest(d, 'GEX', 'OI'), gexVol = strongest(d, 'GEX', 'Vol');
+  return [
+    ['Precio y niveles', `${overview(d).detail} ${gexOI ? `Mayor |GEX OI| local: ${format(gexOI.strike)} (${gexOI.literal}).` : ''} ${gexVol ? `Mayor |GEX volumen| local: ${format(gexVol.strike)} (${gexVol.literal}).` : ''} Son referencias, no barreras garantizadas.`],
+    ['Régimen GEX', h ? `Última cabecera registrada: GEX ${h.net_gex_oi ?? 'sin dato'}, DEX ${h.net_dex ?? 'sin dato'}, Vanna ${h.net_vanna ?? 'sin dato'}. GEX es filtro de régimen, no señal automática. Los agregados y el mapa por strike pueden tener universos y horas distintos.` : 'Sin cabecera de agregados en el corte.'],
+    ['Flujo y sentimiento', `${f ? `Calls menos puts mostrado: ${signed(f.difference_display_m)} M; momentum ${signed(f.momentum_display_m)} M (${f.momentum_label ?? 'ventana sin verificar'}).` : 'Sin Flow Dashboard.'} ${r ? `Report: saldo SPX por sentimiento ${signed(r.spx_classified_net_m)} M.` : ''} Pueden coexistir: tipo de opción no equivale a dirección clasificada. ${o ? `Options Flow: ${format(o.bullish_pct)}% alcista / ${format(o.bearish_pct)}% bajista; ${o.label ?? 'sin etiqueta'}.` : ''} No separar patas marcadas SPREAD como apuestas independientes.`],
+    ['Volatilidad', `VIX: ${format(d.quote.vix)}. ${iv ? `IV ATM Flow ${format(iv.atm_iv_flow_pct)}%; skew ${signed(iv.skew25delta_pp)} pp.` : ''} ${h ? `IV ATM de cabecera ${format(h.atm_iv_pct)}%.` : ''} ${r ? `IV30 del cierre previo ${format(r.iv30_previous_close_pct)}%.` : ''} Son medidas y horas diferentes; no promediarlas ni inferir calma futura.`],
+    ['Dark pool', dark ? `${dark.instrument ?? 'Instrumento sin verificar'}: ${dark.label ?? 'sin clasificación'}; buy ${format(dark.buy_b)} B / sell ${format(dark.sell_b)} B clasificados. No prueba intención institucional ni dirección de SPX. ${dark.side_note ?? ''}` : 'Sin datos en el corte.'],
+    ['Actividad por intervalo', d.interval_map ? `Más negociado según la ventana cargada: ${format(d.interval_map.most_traded_30m_strike)} · ${format(d.interval_map.premium_m)} M. ${d.interval_map.note ?? 'Actividad no equivale a compras netas ni objetivo de precio.'}` : 'Sin Interval Map en el corte.'],
+    ['Reversión a la media', `RSI 15m ${format(d.charts?.['15m']?.rsi)}; percentil de distancia SMA200 ${format(d.charts?.['15m']?.sma200_distance_percentile)}. Un percentil no es probabilidad de reversión. ${vwap.length ? 'Vigilar reacción y cierres frente a los VWAP mostrados.' : ''} No hay evento de reversión confirmado por estos campos.`],
+    ['Contexto Market', market ? `${market.spx_regime_label ?? 'Régimen sin dato'}; flip ${format(market.spx_flip)}; GEX ${market.spx_gex ?? 'sin dato'}. Fecha/base: ${market.level_asof ?? 'sin verificar'}. ${market.note ?? ''}` : 'Sin Market en el corte.'],
+    ['Noticias y catalizadores', r?.catalysts ?? 'No hay titulares ni agenda macro validados en este corte. No interpretar ausencia de datos como ausencia de catalizadores.'],
+  ];
+}
+
+return {GREEKS,parseExposure,validateSnapshot}})();const {GREEKS,parseExposure,validateSnapshot}=core;const compileBundle=(()=>{const NUMBER = '([+−-]?[\\d,]+(?:\\.\\d+)?)';
+const AMOUNT = '\\$?([+−-]?[\\d,]+(?:\\.\\d+)?)\\s*([KMB]?)';
+function num(s) { if(s == null)return null;const n=Number(String(s).replaceAll(',','').replaceAll('−','-'));return Number.isFinite(n)?n:null; }
+function numberAt(s, expression) { return num(s?.match(new RegExp(expression,'i'))?.[1]); }
+function literalAt(s, label) { const m=s?.match(new RegExp(label+'\\s*(?:Ⓘ\\s*)?'+AMOUNT,'i'));return m?m[1].replaceAll(',','').replaceAll('−','-')+m[2]:null; }
+function amountAt(s, expression, unit) {const normalized=s?.replace(/([+−-])\s*\$/g,(_,sign)=>'$'+sign);const m=normalized?.match(new RegExp(expression+AMOUNT,'i'));return m?parseExposure(m[1].replaceAll(',','').replaceAll('−','-').replace(/^\+/,'')+m[2])/unit:null;}
+function iso(s) {if(typeof s!=='string'||!/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(s)||!Number.isFinite(Date.parse(s)))throw Error('Captura sin timestamp ISO válido.');return s;}
+function et(s) {return new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(s));}
+function textOf(b,k){return b.sections?.[k]?.text??'';}
+function state(text){return /Loading|Fetching|Building/.test(text)?'loading_or_partial':text.trim()?'observed':'unavailable';}
+function cleanRaw(v){
+  if(typeof v==='string')return v.length>11000?v.slice(0,11000)+'\n[TRUNCADO A 11000 CARACTERES]':v;
+  if(Array.isArray(v))return v.map(cleanRaw);
+  if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).filter(([k])=>!['__proto__','constructor','prototype'].includes(k)).map(([k,x])=>[k,cleanRaw(x)]));
+  return v;
+}
+function header(raw, capturedAt){
+  return {capture_utc:iso(capturedAt),spot:numberAt(raw,'SPOT SPX\\s*(?:Ⓘ\\s*)?\\$'+NUMBER),net_gex_oi:literalAt(raw,'NET GEX'),net_dex:literalAt(raw,'NET DEX'),net_vanna:literalAt(raw,'NET VANNA'),atm_iv_pct:numberAt(raw,'AVERAGE IV\\s*(?:Ⓘ\\s*)?'+NUMBER+'%'),flip_oi:numberAt(raw,'GAMMA FLIP\\s*(?:Ⓘ\\s*)?'+NUMBER),flip_volume:numberAt(raw,"today's vol\\.\\s*"+NUMBER),put_wall_oi:numberAt(raw,'PUT WALL\\s*(?:Ⓘ\\s*)?'+NUMBER),call_wall_oi:numberAt(raw,'CALL WALL\\s*(?:Ⓘ\\s*)?'+NUMBER),mvs_oi:numberAt(raw,'MVS NET\\s*(?:Ⓘ\\s*)?'+NUMBER),max_pain:numberAt(raw,'MAX PAIN\\s*(?:Ⓘ\\s*)?'+NUMBER),pc_oi:numberAt(raw,'P/C \\(OI\\)\\s*(?:Ⓘ\\s*)?'+NUMBER)};
+}
+function chartFrame(text, frame){
+  const start=text.indexOf('SPX · '+frame);if(start<0)return null;
+  const block=text.slice(start,frame==='5m'?text.indexOf('SPX · 15m',start)>start?text.indexOf('SPX · 15m',start):undefined:undefined);
+  const value=label=>numberAt(block,label+'\\s*(?:\\?\\s*)?'+NUMBER);
+  const bb=block.match(new RegExp('Bollinger Bands \\(20, 2\\)\\s*\\?\\s*'+NUMBER+'\\s*'+NUMBER+'\\s*'+NUMBER));
+  return {open:value('\\bO'),high:value('\\bH'),low:value('\\bL'),close_legend:value('\\bC'),vwap:value('VWAP'),sma8:value('SMA \\(8\\)'),sma20:value('SMA \\(20\\)'),sma50:value('SMA \\(50\\)'),sma100:value('SMA \\(100\\)'),sma200:value('SMA \\(200\\)'),bb_upper:num(bb?.[1]),bb_mid:num(bb?.[2]),bb_lower:num(bb?.[3]),macd_display:value('MACD \\(12,26,9\\)'),rsi:value('RSI \\(14\\)'),sma200_distance_percentile:numberAt(block,'SMA 200 distance[\\s\\S]*?\\bp'+NUMBER)};
+}
+
+function compileBundle(bundle){
+  if(!bundle||typeof bundle!=='object'||!bundle.date||!bundle.expiration)throw Error('El bundle requiere fecha y vencimiento explícitos.');
+  const date=bundle.date,expiration=bundle.expiration;
+  if(expiration!==date||bundle.selection?.expiration!==expiration||bundle.selection?.symbol!=='SPX')throw Error('Vencimiento 0DTE, fecha de sesión y selección observada no coinciden.');
+  const chartText=bundle.charts?.text??'',chartTime=iso(bundle.charts?.captured_at);
+  const spx=numberAt(chartText,"Standard & Poor's 500\\s*"+NUMBER);
+  if(!(spx>0))throw Error('No se encontró la etiqueta de precio SPX en Charts. No se utiliza el cierre de vela como sustituto.');
+  if(!Array.isArray(bundle.maps)||bundle.maps.length!==12)throw Error('Se requieren doce vistas: seis griegas × OI/Vol.');
+  const names={'Gamma (GEX)':'GEX','Delta (DEX)':'DEX','Vanna (VEX)':'Vanna',Charm:'Charm',Volga:'Volga',Speed:'Speed'},seen=new Set(),strikeSet=new Set(),views=[];
+  for(const view of bundle.maps){
+    const greek=names[view.greek]??view.greek,basis=view.basis==='Vol. today'?'Vol':view.basis;
+    if(!GREEKS.includes(greek)||!['OI','Vol'].includes(basis)||seen.has(greek+'/'+basis))throw Error('Vista de griegas desconocida o duplicada.');seen.add(greek+'/'+basis);iso(view.captured_at);
+    const captureDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(view.captured_at));
+    if(captureDate!==date)throw Error('La fecha ET de captura del mapa no coincide con la sesión 0DTE.');
+    if(!Array.isArray(view.rows)||!view.rows.length)throw Error('Mapa vacío: '+greek+'/'+basis);
+    const rows=new Map();for(const [strike,literal] of view.rows){if(typeof strike!=='number'||!Number.isFinite(strike)||strike<=0||rows.has(strike))throw Error('Strike inválido o duplicado en '+greek+'/'+basis);parseExposure(literal);rows.set(strike,literal);strikeSet.add(strike);}
+    views.push({...view,greek,basis,rows});
+  }
+  const strikes=[...strikeSet].sort((a,b)=>a-b),maps={};
+  for(const g of GREEKS){maps[g]={};for(const b of ['OI','Vol']){const v=views.find(v=>v.greek===g&&v.basis===b);maps[g][b]=strikes.map(s=>v.rows.get(s)??null);}}
+  const ordered=[...views].sort((a,b)=>Date.parse(a.captured_at)-Date.parse(b.captured_at));
+  const headers=ordered.map(v=>header(v.header??'',v.captured_at)),last=headers.at(-1);
+  const allTimes=[chartTime,...views.map(v=>v.captured_at),...Object.values(bundle.sections??{}).map(s=>iso(s.captured_at))].sort((a,b)=>Date.parse(a)-Date.parse(b));
+  const f=textOf(bundle,'Flow Dashboard'),of=textOf(bundle,'Options Flow'),report=textOf(bundle,'📰 Report'),dark=textOf(bundle,'Dark Pool'),flowVol=textOf(bundle,'Flow & Volatility'),surface=textOf(bundle,'📐 Volatility'),interval=textOf(bundle,'Interval Map'),market=textOf(bundle,'🗺️ Market'),position=textOf(bundle,'Positioning & Levels'),screener=textOf(bundle,'🔎 Screener');
+  const calls=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Calls\\s*',1e9),puts=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Puts\\s*',1e9),total=amountAt(of,'TOTAL PREMIUM\\s*',1e9);
+  const inconsistencies=[];
+  if(calls!==null&&puts!==null&&total!==null&&Math.abs(calls+puts-total)>.03)inconsistencies.push('Options Flow: calls '+calls+'B + puts '+puts+'B no coincide con total mostrado '+total+'B; no reconciliado ni corregido.');
+  const updated=surface.match(/Updated:\s*([^·\n]+)/)?.[1]?.trim()??null;
+  const clock=updated?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i),surfaceTime=bundle.sections?.['📐 Volatility']?.captured_at;
+  const surfaceCaptureClock=surfaceTime?et(surfaceTime):null;
+  const updateMinutes=clock?(Number(clock[1])%12+(clock[3].toUpperCase()==='PM'?12:0))*60+Number(clock[2]):null;
+  const surfaceCaptureMinutes=surfaceCaptureClock?Number(surfaceCaptureClock.slice(0,2))*60+Number(surfaceCaptureClock.slice(3,5)):null;
+  const surfaceStale=updateMinutes===null||surfaceCaptureMinutes===null||Math.abs(surfaceCaptureMinutes-updateMinutes)>3;
+  if(surfaceStale&&surface)inconsistencies.push('IV Surface leído a '+surfaceCaptureClock+' ET, pero muestra Updated: '+(updated??'hora desconocida')+'. No utilizar como superficie actual sin validación.');
+  if(/Loading/.test(screener))inconsistencies.push('Screener permanece Loading; resultados no acreditados.');
+  const latestAt=new Date(allTimes.at(-1));
+  const reportPair=report.replace(/([+−-])\s*\$/g,(_,sign)=>'$'+sign).match(new RegExp('SPX\\s*'+AMOUNT+'\\s*'+AMOUNT));
+  const quote={spx,vix:numberAt(chartText,'CBOE VIX\\s*'+NUMBER),vix_change_pct:numberAt(chartText,'CBOE VIX\\s*[\\d,.]+\\s*[+−-]?[\\d,.]+\\s*'+NUMBER+'%'),captured_at:chartTime,chart_legend_close_in_progress:chartFrame(chartText,'5m')?.close_legend??null};
+  const snapshot={source:'SigmaTrade · compilación automática de DOM visible; sin datos de otros proveedores',date,expiration,capture_window_et:et(allTimes[0])+'–'+et(allTimes.at(-1)),capture_utc_start:allTimes[0],capture_utc_end:allTimes.at(-1),chart_capture_et_approx:et(chartTime),quote,charts:{'5m':chartFrame(chartText,'5m'),'15m':chartFrame(chartText,'15m')},chart_limits:['Leyendas de velas separadas del precio; no acreditan cierre oficial','VWAP es el mostrado por Sigma; volumen del índice no validado','MACD no identificado formalmente como línea o histograma','Percentil de distancia no equivale a probabilidad de reversión'],headers,levels:{flip_oi:last.flip_oi,flip_volume:last.flip_volume,put_wall_oi:last.put_wall_oi,call_wall_oi:last.call_wall_oi,mvs_oi:last.mvs_oi,max_pain:last.max_pain,pc_oi:last.pc_oi,captured_at:last.capture_utc,scope:'Cabecera de la última vista de Heat Map; no hereda niveles de Positioning/Market'},map_capture_utc_start:ordered[0].captured_at,map_capture_utc_end:ordered.at(-1).captured_at,map_scope:'Primera columna del vencimiento '+expiration+'; '+strikes.length+' strikes visibles. No es la cadena completa ni un snapshot simultáneo.',strikes,maps,
+    flow_dashboard:{capture_et_approx:et(bundle.sections?.['Flow Dashboard']?.captured_at??chartTime),calls_b:amountAt(f,'Calls\\s*',1e9),puts_b:amountAt(f,'Puts\\s*',1e9),difference_display_m:amountAt(f,'lead\\s*·\\s*',1e6),momentum_display_m:amountAt(f,'MOMENTUM\\s*[▲▼]?\\s*',1e6),momentum_label:f.match(/last \d+ min/)?.[0]??'ventana no verificada',coverage:f.match(/Snapshots:\s*\d+\s*\(([^)]+)\)/)?.[1]??null,snapshot_count:numberAt(f,'Snapshots:\\s*'+NUMBER)},
+    options_flow:{capture_et_approx:et(bundle.sections?.['Options Flow']?.captured_at??chartTime),bullish_pct:numberAt(of,NUMBER+'% bullish'),bearish_pct:numberAt(of,NUMBER+'% bearish'),label:of.match(/FLOW METER\s*(\w+)/)?.[1]??null,calls_display_b:calls,puts_display_b:puts,total_premium_display_b:total,total_premium_b:inconsistencies.some(s=>s.startsWith('Options Flow'))?null:total,scope:'Agregados de varios vencimientos y tabla filtrada: población y filtros pueden diferir; no interpretar patas SPREAD como apuestas independientes.'},
+    report:{capture_et_approx:et(bundle.sections?.['📰 Report']?.captured_at??chartTime),spx_classified_net_m:amountAt(report,'SPX\\s*',1e6),spx_premium_b:reportPair?parseExposure(reportPair[3].replaceAll(',','').replaceAll('−','-')+reportPair[4])/1e9:null,iv30_previous_close_pct:numberAt(report,'SPX\\t'+NUMBER+'%'),catalysts:(report.split('Catalysts:')[1]??'No se encontró agenda macro ni feed de noticias validado en el Report.').slice(0,4000),scope:'Report en progreso; IV/skew de tablas que dicen cierre previo conservan esa base.'},
+    volatility:{capture_et_approx:et(bundle.sections?.['Flow & Volatility']?.captured_at??chartTime),atm_iv_flow_pct:numberAt(flowVol,'ATM\\s*'+NUMBER+'%'),skew25delta_pp:numberAt(flowVol,'Skew 25Δ\\s*'+NUMBER),note:'IV Flow, IV Surface y cabecera son medidas separadas; no promediar.'},
+    volatility_surface:{capture_at:surfaceTime??null,ui_updated_label:updated,iv30_pct:numberAt(surface,'IV 30D\\s*(?:Ⓘ\\s*)?'+NUMBER+'%'),iv90_pct:numberAt(surface,'IV 90D\\s*(?:Ⓘ\\s*)?'+NUMBER+'%'),expected_move_display:surface.match(/EXPECTED MOVE\s*(?:Ⓘ\s*)?([^\n]+)/)?.[1]??null,usable_as_current:!surfaceStale&&!!surface,reason:surfaceStale?'Hora de actualización UI no coincide con la lectura o es desconocida; datos registrados, excluidos de señal actual.':'Hora UI próxima a captura; metodología y calidad del proveedor no verificadas.'},
+    dark_pool:{capture_et_approx:bundle.sections?.['Dark Pool']?et(bundle.sections['Dark Pool'].captured_at):'Sin lectura',instrument:dark.match(/Dark Pool — ([A-Z.]+)/)?.[1]??null,label:dark.match(/PRESSURE\s*(\w+)/)?.[1]??null,buy_b:amountAt(dark,'PRESSURE\\s*\\w+\\s*',1e9),sell_b:amountAt(dark,'buy\\s*·\\s*',1e9),total_b:amountAt(dark,'DARK POOL\\s*',1e9),lit_blocks_m:amountAt(dark,'LIT BLOCKS\\s*',1e6),side_note:dark.includes('SPX has no tape')?'Proxy de SPX. Clasificación del proveedor, no intención institucional; lados y total no necesariamente comparten población. No calcular porcentajes direccionales.':'Clasificación y alcance no verificados.'},
+    interval_map:{capture_et_approx:et(bundle.sections?.['Interval Map']?.captured_at??chartTime),window:interval.match(/intervals \(5 min\) · ([^\n]+)/)?.[1]??null,most_traded_30m_strike:numberAt(interval,'Most traded \\(30 min\\)\\s*\\$'+NUMBER),premium_m:amountAt(interval,'Most traded \\(30 min\\)\\s*\\$[\\d,.]+\\s*',1e6),note:'Actividad por calls/puts, no comprador/vendedor; no es objetivo de precio.'},
+    market:{capture_et_approx:et(bundle.sections?.['🗺️ Market']?.captured_at??chartTime),level_asof:market.match(/Levels from the ([^:]+) close/)?.[1]?market.match(/Levels from the ([^:]+) close/)[1]+' close':'No verificado',spx_regime_label:market.match(/SPX\s*(?:Ⓘ\s*)?Γ([+−-])/)?.[1]==='+'?'Gamma positivo':'Gamma negativo/no verificado',spx_flip:numberAt(market,'SPX\\s*(?:Ⓘ\\s*)?Γ[+−-]\\s*flip '+NUMBER),spx_gex:market.match(/SPX\t[^\n]+\n\s*\$([−-]?[\d.]+[MBK])/)?.[1]??null,note:'Niveles del cierre previo y otro universo; no alimentar con ellos el precio o los niveles 0DTE actuales.'},
+    positioning_levels:{captured_at:bundle.sections?.['Positioning & Levels']?.captured_at??null,metric:position.match(/Net (\w+) by strike/)?.[1]??null,basis:position.includes("by strike · today's volume")?'Volumen de hoy':null,spot:numberAt(position,'SPOT\\s*'+NUMBER),gamma_flip:numberAt(position,'γ Flip\\s*'+NUMBER),call_wall:numberAt(position,'Call Wall\\s*'+NUMBER),put_wall:numberAt(position,'Put Wall\\s*'+NUMBER),note:'Panel por su propia selección y hora, separado de Heat Map OI.'},
+    screener:{captured_at:bundle.sections?.['🔎 Screener']?.captured_at??null,state:state(screener),results:null},
+    predictions:{captured_at:bundle.sections?.['🎱 Predictions']?.captured_at??null,state:state(textOf(bundle,'🎱 Predictions')),note:'Resultados del modelo de Sigma, no probabilidades verificadas ni instrucciones de operación.'},
+    section_coverage:Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:state(s.text)}])),
+    quality:{data_badge:bundle.provider_status?.data_badge??null,notice:bundle.provider_status?.notice??null,automatic_updates:false,synchronization:'Corte compuesto de capturas secuenciales, con cabeceras y métricas cambiantes.',inconsistencies,session_state:new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}).format(latestAt)>='16:00'?'Incluye lectura posterior a 16:00 ET; no cierre oficial acreditado':'Lecturas anteriores a 16:00 ET'},
+    raw_evidence:cleanRaw(bundle),orders_sent:0,compiler_version:'1.0.1'};
+  return validateSnapshot(snapshot);
+}
+
+return compileBundle})();function normalizeVisibleExposure(value) {
+  const literal=value.replace(/👑|\$|\s/g,'').replaceAll('−','-');
+  if(!/^-?\d+(?:\.\d+)?[KMB]?$/.test(literal))throw Error('Literal de exposición no reconocido: '+literal);
+  return literal;
+}
+
+function normalizeVisibleStrike(value) {
+  const match=/^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*SPOT)?$/.exec(value.replace(/\s+/g,' ').trim());
+  if(!match)throw Error('Strike visible no reconocido: '+value);
+  const strike=Number(match[1].replaceAll(',',''));
+  if(!Number.isFinite(strike)||strike<=0)throw Error('Strike visible inválido.');
+  return strike;
+}
+
+async function captureVisibleSigma(expiration, date) {
+  if(location.hostname!=='web.sigma.trade'||!location.pathname.startsWith('/terminal'))throw Error('Ejecuta el capturador dentro del terminal de SigmaTrade.');
+  if(!/^\d{4}-\d\d-\d\d$/.test(expiration)||expiration!==date)throw Error('Este capturador requiere vencimiento 0DTE explícito, igual a la fecha de sesión.');
+  if(new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())!==date)throw Error('La fecha de sesión debe coincidir con hoy en Nueva York.');
+  const deadline=Date.now()+180000;
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const label=el=>el.textContent.replace(/\s+/g,' ').trim();
+  const visible=el=>!!el.getClientRects().length;
+  const text=()=>document.body.innerText;
+  const wait=async(predicate,timeout=10000)=>{const end=Math.min(deadline,Date.now()+timeout);while(Date.now()<end){if(predicate())return;await sleep(180)}throw Error('Sigma no terminó de mostrar la vista requerida. No se reemplazan datos faltantes.');};
+  const click=async name=>{if(Date.now()>deadline)throw Error('Límite de captura de 3 minutos alcanzado.');const matches=[...document.querySelectorAll('button')].filter(b=>visible(b)&&label(b)===name);if(matches.length!==1)throw Error('Control no único o no disponible: '+name);matches[0].click();await sleep(250);};
+  const header=()=>{const s=text();return s.slice(s.indexOf('SPOT SPX'),s.indexOf('Positioning & Levels'));};
+  const chartText=()=>{const s=text(),i=s.indexOf('Charts\nv2');return i>=0?s.slice(i+9):s.slice(s.indexOf('SPX\nStandard & Poor'));};
+  const section=()=>{const s=text();return s.split('How to read this')[1]??'';};
+  const dateParts=expiration.split('-').map(Number),month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dateParts[1]-1];
+  const bundle={date,expiration,maps:[],sections:{},selection:{symbol:'SPX',expiration,method:'Primera columna del Heat Map validada por etiqueta de fecha; sin acceso a APIs ocultas'}};
+  await click('Charts');await wait(()=>text().includes('SPX · 5m')&&/Standard & Poor.*\n[\d,]+\.\d+/s.test(text()));
+  bundle.charts={captured_at:new Date().toISOString(),text:chartText()};
+  await click('Greeks Exposure');await wait(()=>text().includes('EXPIRATIONS'));await click('Heat Map');await wait(()=>document.querySelector('table tr'));
+  const actualColumn=document.querySelector('table tr')?.querySelectorAll('th,td')[1]?.textContent.trim()??'';
+  if(!new RegExp(month+'\\s+'+dateParts[2]+'\\b','i').test(actualColumn)||!actualColumn.includes('0DTE'))throw Error('La primera columna del mapa no corresponde al 0DTE solicitado: '+actualColumn);
+  bundle.selection.expiration_column=actualColumn;
+  for(const [greek,code] of [['Gamma (GEX)','GEX'],['Delta (DEX)','DEX'],['Vanna (VEX)','VEX'],['Charm','Charm'],['Volga','Volga'],['Speed','Speed']]){
+    await click(greek);
+    for(const basis of ['OI','Vol. today']){
+      await click(basis);
+      await wait(()=>{const s=section().replace(/\s+/g,' ');return new RegExp(code+' Heatmap','i').test(s)&&(basis==='Vol. today'?s.includes("today's volume"):!s.includes("Heatmap · today's volume"))&&document.querySelectorAll('table tr').length>1});
+      const rows=[...document.querySelectorAll('table tr')].map(r=>[...r.querySelectorAll('th,td')].slice(0,2).map(c=>c.textContent.trim())).filter(r=>r.length===2&&/^\$\s*\d/.test(r[0])).map(r=>[normalizeVisibleStrike(r[0]),normalizeVisibleExposure(r[1])]);
+      bundle.maps.push({greek,basis,captured_at:new Date().toISOString(),rows,header:header()});
+    }
+  }
+  for(const name of ['Positioning & Levels','Flow Dashboard','Flow & Volatility','📐 Volatility','Options Flow','🔎 Screener','📰 Report','Dark Pool','Interval Map','📅 History','🗺️ Market','🎱 Predictions']){
+    await click(name);await sleep(450);if(/^\s*(Loading|Building|Fetching)/.test(section()))await sleep(1000);
+    bundle.sections[name]={captured_at:new Date().toISOString(),text:section(),header:header()};
+  }
+  await click('Charts');await wait(()=>text().includes('SPX · 5m')&&text().includes('VWAP'));
+  bundle.charts={captured_at:new Date().toISOString(),text:chartText()};
+  return bundle;
+}
+
+(async()=>{try{const expiration=prompt('Vencimiento 0DTE (YYYY-MM-DD):',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(!expiration)return;const raw=await captureVisibleSigma(expiration,expiration);const snapshot=compileBundle(raw);const blob=new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='sigma-spx-'+snapshot.date+'-'+snapshot.capture_window_et.slice(-8).replaceAll(':','')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);alert('Corte Sigma compilado. Cárgalo en el panel. No se enviaron datos ni órdenes.')}catch(e){alert('Captura detenida: '+e.message)}})();})();

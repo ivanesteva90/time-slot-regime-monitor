@@ -29,6 +29,7 @@
   </section>
   <div id="dashboard" hidden>
     <div class="session-line"><span class="badge" id="session"></span><span class="small" id="capture"></span><span class="small" id="age"></span></div>
+    <p class="small warn" id="quality-flags" role="status" hidden></p>
     <section class="stats" aria-label="Resumen del corte">
       <div class="card stat"><span class="eyebrow">SPX · PRECIO DEL CORTE</span><strong id="spot">—</strong><span class="small muted" id="spot-detail"></span></div>
       <div class="card stat"><span class="eyebrow">VIX · SEGÚN SIGMA</span><strong id="vix">—</strong><span class="small muted" id="vix-detail"></span></div>
@@ -45,7 +46,7 @@
     <section class="card" role="tabpanel" id="scenario" aria-labelledby="tab-scenario" hidden><h2>Condiciones que habría que observar</h2><dl class="readings" id="scenarios"></dl><p class="small muted">Para evaluar un spread o IC de ancho 5 también faltan cotizaciones bid/ask, deltas, liquidez y gastos actuales. Este panel no calcula una entrada ni transmite órdenes.</p></section>
     <section class="card" role="tabpanel" id="quality" aria-labelledby="tab-quality" hidden><h2>Qué tan reciente y completa es esta lectura</h2><dl id="quality-list" class="readings"></dl><details><summary>Literales del mapa cargado</summary><div class="table-scroll"><table><thead><tr><th>Strike</th><th id="literal-title">Exposición</th></tr></thead><tbody id="literal-rows"></tbody></table></div></details></section>
   </div>
-  <footer class="small muted">Solo SigmaTrade · datos locales al navegador · Refresh de archivo, sin captura en vivo.</footer>
+  <footer class="small muted">Solo SigmaTrade · datos locales al navegador · Refresh de archivo, sin captura en vivo. <a href="./capture.html">Capturador y compilación automática</a></footer>
 </main>
 </body>
 </html>

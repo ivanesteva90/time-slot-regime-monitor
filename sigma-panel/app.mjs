@@ -116,6 +116,7 @@ function scenarios() {
 function render() {
   text('session',`Sesión ${data.date} · vencimiento ${data.expiration}${data.expiration===data.date?' · 0DTE de esa sesión':''}`);
   text('capture',`Captura: ${data.capture_window_et} ET`);
+  const flags=[data.quality?.session_state,...(Array.isArray(data.quality?.inconsistencies)?data.quality.inconsistencies:[])].filter(Boolean);text('quality-flags',flags.join(' · '));$('quality-flags').hidden=!flags.length;
   text('spot',format(data.quote.spx));text('spot-detail',data.chart_capture_et_approx?`Charts: ${data.chart_capture_et_approx} ET aprox.`:'Hora exacta de precio no verificada');
   text('vix',format(data.quote.vix));text('vix-detail',finite(data.quote.vix_change_pct)?`${signed(data.quote.vix_change_pct)}% frente al cierre del corte`:'Cambio frente al cierre: sin dato');
   const h=data.headers?.at(-1);text('net-gex',h?.net_gex_oi??'Sin dato');text('gex-detail',h?.capture_utc?`Captura cabecera: ${h.capture_utc}`:'Universo/hora de cabecera sin verificar');

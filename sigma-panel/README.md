@@ -1,10 +1,36 @@
 # Sigma Data Translator
 
 Panel estático independiente de la Mac, con el estilo del SPXW Net Exit Calculator.
-Publicar únicamente `index.html`, `styles.css`, `app.mjs`, `core.mjs` y este README
-en `sigma-panel/` de la rama `gh-pages`. No requiere compilación ni dependencias.
+Publicar los archivos del panel y, opcionalmente, del capturador descritos abajo,
+en `sigma-panel/` de la rama `gh-pages`. Nunca publicar los cortes de datos.
+El panel y compilador no requieren instalación de dependencias.
 
 ## Datos y Refresh
+
+## Compilación automática
+
+`capture.html` ofrece un capturador autocontenido que se ejecuta en la pestaña de
+Sigma con la sesión ya iniciada, desde la consola o un marcador compatible. Recorre
+vistas DOM, sin APIs ocultas ni credenciales, y descarga el corte compilado. La
+navegación automática depende de la interfaz y la política del navegador: está
+preparada, pero todavía no se ha validado de extremo a extremo en Sigma. La captura
+guiada del chat continúa siendo el método verificado.
+
+El compilador sí se comprobó con una captura real: doce vistas, 31 strikes y
+372 literales. Conserva los datos brutos, las horas y las discrepancias. También
+está disponible `compile.html` (compilar un bundle en el navegador) o el CLI:
+
+```sh
+node scripts/compile_sigma_snapshot.mjs captura.json salida.json
+node scripts/build_sigma_capture.mjs
+node --test web/sigma-panel/test/*.test.mjs
+```
+
+Para publicar también el capturador, incluir `compiler.mjs`, `compiler-page.mjs`,
+`compile.html`, `capture-browser.mjs`, `capture-sigma.js`, `capture-code.mjs`,
+`capture.html` y `capture-launcher.mjs`, además de los archivos del panel.
+
+## Privacidad y archivos
 
 El sitio se abre sin datos. Cargar un corte JSON normalizado de SigmaTrade, o pegar
 el JSON en el área correspondiente. El archivo permanece en la memoria del navegador:
