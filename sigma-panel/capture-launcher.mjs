@@ -1,5 +1,5 @@
-import {CAPTURE_CODE} from './capture-code.mjs?v=bridge-1';
-import {CONNECT_CODE} from './connect-code.mjs?v=bridge-1';
+import {CAPTURE_CODE} from './capture-code.mjs?v=extension-1';
+import {CONNECT_CODE} from './connect-code.mjs?v=extension-1';
 function launcher(code,field,bookmark,button,status){
   document.getElementById(field).value=code;
   document.getElementById(bookmark).href='javascript:'+encodeURIComponent(code);

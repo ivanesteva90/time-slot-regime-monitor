@@ -5,33 +5,42 @@ Publicar los archivos del panel y, opcionalmente, del capturador descritos abajo
 en `sigma-panel/` de la rama `gh-pages`. Nunca publicar los cortes de datos.
 El panel y compilador no requieren instalación de dependencias.
 
-## Refresh desde la sesión de Sigma
+## Refresh persistente con extensión local
 
-`capture.html` ofrece un puente autocontenido. El usuario lo activa una vez en
-su pestaña autenticada de Sigma (consola o marcador compatible), indica el
-vencimiento 0DTE y el script abre el panel alojado en GitHub Pages del usuario.
-Con ambas pestañas enlazadas, Refresh solicita un recorrido nuevo de la interfaz,
-compila el resultado y lo recibe por `postMessage`; no carga un JSON anterior.
-No necesita un servidor local, API privada ni credenciales en el código.
+`extension.html` contiene instalación y permisos; el ZIP 0.1.0 contiene solo el
+código de la extensión. Se instala mediante el procedimiento oficial de desarrollo
+de Chrome, con autorización expresa del usuario. El navegador integrado no expone
+un instalador de extensiones en las herramientas disponibles. No se declara
+instalada ni validada contra Sigma por las pruebas locales.
 
-El enlace valida origen, ventana, nonce efímero y petición. Solo acepta capturas,
-serializa el trabajo y rechaza respuestas atrasadas, vencimientos distintos y
-horas de lectura previas a la solicitud. Una recarga de Sigma termina la sesión.
-El transporte omite `raw_evidence`, mantiene el límite de 2 MB y no envía datos a
-servidores. CSP mantiene `connect-src 'none'`. El destino es exclusivamente
-`https://ivanesteva90.github.io/time-slot-regime-monitor/sigma-panel/index.html`;
-no usar el origen compartido de RawGitHack para el puente.
+Manifest V3: content scripts estáticos ISOLATED, frame superior, solo en
+`https://web.sigma.trade/terminal/*` y el `sigma-panel/index.html` propio de GitHub
+Pages. Único permiso API: storage. Usa storage.session exclusivamente para tabId,
+documentId y preferencia de pestaña; nunca datos de mercado, cuentas ni claves.
+No requiere cookies, tabs, debugger, scripting, permisos host adicionales,
+all_urls, código remoto ni APIs privadas. El worker redescubre documentos con ping
+por documentId tras suspensión. La captura corre en el content script Sigma, con
+heartbeat solo mientras trabaja. Si el worker desaparece, se cancela la captura;
+no se repite automáticamente. El próximo Refresh es una solicitud nueva.
 
-**Estado de validación:** protocolo cubierto por tests y fallo sin enlace probado
-en navegador. Activación dentro de Sigma, handshake entre pestañas y dos Refresh
-reales consecutivos siguen pendientes. La prueba CUA previa no acredita este
-nuevo enlace. Puede bloquearlo la apertura de ventanas, la ejecución del script
-o una política que separe las pestañas. No se declara conexión si falla.
+El panel indica vencimiento 0DTE explícito. Refresh solicita un recorrido real,
+valida petición/remitente/timestamps y recibe solo el modelo compilado, sin DOM
+bruto ni archivo manual. Dos lecturas nuevas del DOM no acreditan actualización
+uniforme del proveedor: se conservan edades, avisos y estado de mercado.
 
-Un corte nuevo es una nueva lectura de lo mostrado por Sigma. Se solicita su
-refresco nativo, pero el DOM no acredita el fin de actualización del proveedor.
-Una hora de captura nueva no transforma datos antiguos en cotizaciones actuales;
-el panel conserva avisos de edades, incompatibilidades y mercado cerrado.
+Estado: 50 pruebas locales pasan (incluyen worker con APIs simuladas y cliente de
+página). No equivalen a dos Refresh contra Sigma real. Pendientes: autorización e
+instalación de extensión en Chrome, sesión Sigma de ese perfil y validación E2E,
+incluida espera de más de 30s y recarga. Mercado abierto aún no validado.
+
+## Alternativa anterior: puente efímero por sesión
+
+El lanzador también conserva el script de consola/marcador que abre el panel por
+postMessage. Requiere una activación por sesión; no es el mecanismo persistente.
+Ese arranque real tampoco se acredita por pruebas CUA. La extensión conectada
+es prioritaria; si no está conectada y existe un puente manual válido, se utiliza
+ese puente y se muestra su estado. Sin ninguno, Refresh falla y conserva el corte.
+No sustituye una captura por lectura de archivo. CSP mantiene connect-src none.
 
 ## Compilación y archivos como alternativa
 
