@@ -9,6 +9,14 @@ function token(w){return [...w.crypto.getRandomValues(new Uint8Array(32))].map(n
 function message(type,fields={}){return {protocol:BRIDGE_PROTOCOL,type,...fields};}
 function withinLimit(value){return new TextEncoder().encode(JSON.stringify(value)).length<=MAX_FILE_BYTES;}
 
+export function validateFreshCapture(value,expiration,requested,lastEnd,now){
+  if(!withinLimit(value))throw Error('La respuesta excede 2 MB.');
+  const snapshot=validateSnapshot(value),start=Date.parse(snapshot.capture_utc_start),end=Date.parse(snapshot.capture_utc_end);
+  if(snapshot.expiration!==expiration||snapshot.date!==expiration)throw Error('El vencimiento recibido no coincide con la solicitud.');
+  if(!Number.isFinite(start)||!Number.isFinite(end)||start<requested||end<start||end>now+5000||end<=lastEnd)throw Error('La respuesta no acredita una captura nueva posterior a Refresh.');
+  return snapshot;
+}
+
 export class SigmaBridgeClient {
   constructor({host=window,onStatus=()=>{},timeout=200000,now=()=>Date.now()}={}){
     this.host=host;this.peer=host.opener;this.onStatus=onStatus;this.timeout=timeout;this.now=now;
@@ -35,11 +43,8 @@ export class SigmaBridgeClient {
     if(m.type==='error'){this.finish(new Error(String(m.error??'Sigma no completó la captura.').slice(0,500)));return;}
     if(m.type!=='snapshot')return;
     try{
-      if(!withinLimit(m.snapshot))throw Error('La respuesta excede 2 MB.');
-      const snapshot=validateSnapshot(m.snapshot),start=Date.parse(snapshot.capture_utc_start),end=Date.parse(snapshot.capture_utc_end);
-      if(snapshot.expiration!==this.expiration||snapshot.date!==this.expiration)throw Error('El vencimiento recibido no coincide con la sesión enlazada.');
-      if(!Number.isFinite(start)||!Number.isFinite(end)||start<p.requested||end<start||end>this.now()+5000||end<=this.lastCaptureEnd)throw Error('La respuesta no acredita una captura nueva posterior a Refresh.');
-      this.lastCaptureEnd=end;this.finish(null,snapshot);
+      const snapshot=validateFreshCapture(m.snapshot,this.expiration,p.requested,this.lastCaptureEnd,this.now());
+      this.lastCaptureEnd=Date.parse(snapshot.capture_utc_end);this.finish(null,snapshot);
     }catch(error){this.finish(error);}
   }
   capture(){

@@ -1,5 +1,6 @@
 import {MAX_FILE_BYTES, SnapshotStore, finite, format, signed, compact, profile, translateProfile, levelRows, overview, crossReadings, freshness} from './core.mjs';
-import {SigmaBridgeClient} from './bridge.mjs';
+import {SigmaBridgeClient} from './bridge.mjs?v=extension-1';
+import {SigmaExtensionClient} from './extension-client.mjs?v=extension-1';
 
 const $ = id => document.getElementById(id);
 let data = null, fileHandle = null, busy = false, readMode = 'load';
@@ -66,7 +67,13 @@ async function refresh(){
   if(busy)return;
   setBusy(true);clearError();
   try{
-    const snapshot=await sigmaBridge.capture();
+    const expiration=$('target-expiration').value;
+    let snapshot;
+    if(sigmaExtension.connected)snapshot=await sigmaExtension.capture(expiration);
+    else if(sigmaBridge.connected){
+      if(expiration!==sigmaBridge.expiration)throw Error('El vencimiento no coincide con el puente enlazado.');
+      snapshot=await sigmaBridge.capture();
+    }else snapshot=await sigmaExtension.capture(expiration);
     accept(JSON.stringify(snapshot),'Captura nueva desde SigmaTrade');
     text('file-help','Refresh volverá a recorrer Sigma desde la sesión enlazada. Mantén ambas pestañas abiertas.');
     text('read-status','Captura nueva recibida: '+snapshot.capture_window_et+' ET. La hora de captura se obtiene de las lecturas de Sigma.');
@@ -143,7 +150,7 @@ function render() {
     ['Mapas',`${data.map_capture_utc_start??'Inicio sin hora exacta'} → ${data.map_capture_utc_end??'Fin sin hora exacta'}. ${data.map_scope??'Alcance no verificado.'}`],
     ['Sincronización',data.quality?.synchronization??'Capturas simultáneas no acreditadas.'],
     ['Cobertura',data.capture_coverage?`${data.capture_coverage.maps_verified}/12 mapas verificados; ${data.capture_coverage.sections_visited}/12 pestañas visitadas, ${data.capture_coverage.sections_ready}/12 completas.`:'Recorrido automático sin acreditar en este corte.'],
-    ['Conexión',`${sigmaBridge.connected?'Puente con la pestaña Sigma activo.':'Sin puente activo con Sigma.'} Etiqueta del corte: ${data.quality?.data_badge??'sin dato'}. Aviso: ${data.quality?.notice??'sin aviso documentado'}.`],
+    ['Conexión',`${sigmaExtension?.connected?'Extensión Sigma enlazada.':sigmaBridge.connected?'Puente con la pestaña Sigma activo.':'Sin enlace activo con Sigma.'} Etiqueta del corte: ${data.quality?.data_badge??'sin dato'}. Aviso: ${data.quality?.notice??'sin aviso documentado'}.`],
     ['Flow',`${data.flow_dashboard?.capture_et_approx??'Hora no verificada'} ET; ${data.flow_dashboard?.coverage??'ventana no verificada'}. ${data.options_flow?.scope??'Alcance de Options Flow sin verificar.'}`],
     ['Market / cierre anterior',`${data.market?.level_asof??'Fecha no verificada'}. ${data.market?.note??'No mezclar con 0DTE actual sin verificar universo.'}`],
     ['Límites del chart',Array.isArray(data.chart_limits)?data.chart_limits.join('. '):'Sin validación de barras cerradas, volumen o indicadores.'],
@@ -153,7 +160,10 @@ function render() {
 }
 function updateAge() { if(!data)return;const f=freshness(data);text('age',f.label);$('age').className=`small ${f.tone}`; }
 
-const sigmaBridge=new SigmaBridgeClient({onStatus:(state,description)=>{text('bridge-status',description);$('bridge-status').dataset.state=state;if(data)render();}});
+let sigmaExtension=null;
+const sigmaBridge=new SigmaBridgeClient({onStatus:(state,description)=>{if(sigmaExtension?.available)return;text('bridge-status',description);$('bridge-status').dataset.state=state;if(state==='connected')$('target-expiration').value=sigmaBridge.expiration;if(data)render();}});
+sigmaExtension=new SigmaExtensionClient({onStatus:(state,description)=>{if(sigmaBridge.connected&&state!=='connected')return;text('bridge-status',description);$('bridge-status').dataset.state=state;if(data)render();}});
+$('target-expiration').value=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 $('load').addEventListener('click',()=>{readMode='load';pick()});$('refresh').addEventListener('click',refresh);$('reread').addEventListener('click',rereadFile);
 $('file-input').addEventListener('change',async()=>{const file=$('file-input').files?.[0];if(!file)return;setBusy(true);try{await readFile(file,null)}catch(e){showError(e);text('read-status',`${readMode==='reread'?'Relectura':'Carga'} no completada; selecciona un corte válido.`)}finally{setBusy(false);$('file-input').value=''}});
 $('paste-load').addEventListener('click',()=>{try{accept($('json-input').value,'Corte pegado',null);$('json-input').value='';$('json-input').closest('details').open=false}catch(e){showError(e)}});
