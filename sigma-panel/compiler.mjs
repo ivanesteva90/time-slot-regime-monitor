@@ -61,6 +61,7 @@ export function compileBundle(bundle){
   const f=textOf(bundle,'Flow Dashboard'),of=textOf(bundle,'Options Flow'),report=textOf(bundle,'📰 Report'),dark=textOf(bundle,'Dark Pool'),flowVol=textOf(bundle,'Flow & Volatility'),surface=textOf(bundle,'📐 Volatility'),interval=textOf(bundle,'Interval Map'),market=textOf(bundle,'🗺️ Market'),position=textOf(bundle,'Positioning & Levels'),screener=textOf(bundle,'🔎 Screener');
   const calls=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Calls\\s*',1e9),puts=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Puts\\s*',1e9),total=amountAt(of,'TOTAL PREMIUM\\s*',1e9);
   const inconsistencies=[];
+  if(bundle.refresh_observation?.provider_completion_verified===false)inconsistencies.push('Lectura nueva de la interfaz tras solicitar refresh a Sigma; finalización de respuesta del proveedor no acreditada por el DOM. Las horas de captura no garantizan la edad de todos los datos.');
   const coverage=Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:s.observation?.state==='ready'?'observed':s.observation?.state??state(s.text),identity_verified:s.observation?.identity_verified===true}]));
   const ready=requiredSections.filter(k=>coverage[k]?.identity_verified&&coverage[k].state==='observed').length;
   const captureCoverage={protocol:bundle.capture_protocol??'legacy_unverified',maps_verified:strict?views.length:0,sections_visited:requiredSections.filter(k=>coverage[k]).length,sections_ready:ready,complete:strict&&ready===requiredSections.length};

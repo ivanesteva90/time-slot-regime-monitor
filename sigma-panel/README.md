@@ -5,52 +5,52 @@ Publicar los archivos del panel y, opcionalmente, del capturador descritos abajo
 en `sigma-panel/` de la rama `gh-pages`. Nunca publicar los cortes de datos.
 El panel y compilador no requieren instalación de dependencias.
 
-## Datos y Refresh
+## Refresh desde la sesión de Sigma
 
-## Compilación automática
+`capture.html` ofrece un puente autocontenido. El usuario lo activa una vez en
+su pestaña autenticada de Sigma (consola o marcador compatible), indica el
+vencimiento 0DTE y el script abre el panel alojado en GitHub Pages del usuario.
+Con ambas pestañas enlazadas, Refresh solicita un recorrido nuevo de la interfaz,
+compila el resultado y lo recibe por `postMessage`; no carga un JSON anterior.
+No necesita un servidor local, API privada ni credenciales en el código.
 
-`capture.html` ofrece un capturador autocontenido que se ejecuta en la pestaña de
-Sigma con la sesión ya iniciada, desde la consola o un marcador compatible. Recorre
-vistas DOM, sin APIs ocultas ni credenciales, y descarga el corte compilado. La
-navegación automática depende de la interfaz y la política del navegador: está
-probada en una sesión real mediante el adaptador CUA del chat: el mismo flujo de
-producción recorrió 12 mapas y 12 pestañas y verificó los 34 controles utilizados.
-El arranque independiente desde consola/marcador aún no está verificado en el
-navegador integrado. No equivale a una conexión permanente ni a una captura
-programada en la nube.
+El enlace valida origen, ventana, nonce efímero y petición. Solo acepta capturas,
+serializa el trabajo y rechaza respuestas atrasadas, vencimientos distintos y
+horas de lectura previas a la solicitud. Una recarga de Sigma termina la sesión.
+El transporte omite `raw_evidence`, mantiene el límite de 2 MB y no envía datos a
+servidores. CSP mantiene `connect-src 'none'`. El destino es exclusivamente
+`https://ivanesteva90.github.io/time-slot-regime-monitor/sigma-panel/index.html`;
+no usar el origen compartido de RawGitHack para el puente.
 
-El compilador sí se comprobó con una captura real: doce vistas, 31 strikes y
-372 literales. La prueba posterior al cierre del 2 de diciembre capturó
-17:05:03–17:05:21 ET: 12/12 mapas, 12/12 pestañas visitadas, 11 listas y Predictions
-con `market_closed`. No se presenta como una captura intradía completa. Conserva
-los datos brutos, las horas, las identidades observadas y las discrepancias.
-Los mapas requieren controles activos, vencimiento verificado en cada vista,
-transición de tabla y dos lecturas coherentes; una transición ambigua aborta.
-Una pestaña incompleta queda marcada y nunca hereda la anterior. También
-está disponible `compile.html` (compilar un bundle en el navegador) o el CLI:
+**Estado de validación:** protocolo cubierto por tests y fallo sin enlace probado
+en navegador. Activación dentro de Sigma, handshake entre pestañas y dos Refresh
+reales consecutivos siguen pendientes. La prueba CUA previa no acredita este
+nuevo enlace. Puede bloquearlo la apertura de ventanas, la ejecución del script
+o una política que separe las pestañas. No se declara conexión si falla.
+
+Un corte nuevo es una nueva lectura de lo mostrado por Sigma. Se solicita su
+refresco nativo, pero el DOM no acredita el fin de actualización del proveedor.
+Una hora de captura nueva no transforma datos antiguos en cotizaciones actuales;
+el panel conserva avisos de edades, incompatibilidades y mercado cerrado.
+
+## Compilación y archivos como alternativa
+
+El capturador de archivo conserva descarga JSON y el compilador está disponible en
+`compile.html` o mediante CLI. Importar un archivo no conecta la sesión; Refresh
+sin puente muestra un error y conserva el corte. Releer archivo es una acción
+aparte, disponible cuando el navegador mantiene un handle autorizado.
 
 ```sh
-node scripts/compile_sigma_snapshot.mjs captura.json salida.json
 node scripts/build_sigma_capture.mjs
+node scripts/compile_sigma_snapshot.mjs captura.json salida.json
 node --test web/sigma-panel/test/*.test.mjs
 ```
 
-Para publicar también el capturador, incluir `compiler.mjs`, `compiler-page.mjs`,
-`compile.html`, `capture-browser.mjs`, `capture-sigma.js`, `capture-code.mjs`,
-`capture.html` y `capture-launcher.mjs`, además de los archivos del panel.
-
-## Privacidad y archivos
-
-El sitio se abre sin datos. Cargar un corte JSON normalizado de SigmaTrade, o pegar
-el JSON en el área correspondiente. El archivo permanece en la memoria del navegador:
-no se sube, no se guarda en almacenamiento web y no se incluye en el repositorio.
-No hay conexiones de datos ni scripts externos; CSP bloquea `connect-src`.
-
-En navegadores que ofrecen `showOpenFilePicker`, Refresh relee el archivo elegido
-mientras tenga permiso. En otros navegadores pide seleccionar de nuevo el archivo
-actualizado. Un archivo idéntico se marca «Releído sin cambios». Un error conserva
-el último corte válido. Leer un archivo no obtiene una nueva captura de Sigma.
-La hora de lectura del dispositivo se muestra separada de la captura de mercado.
+El flujo CUA anterior (17:05:03–17:05:21 ET del 2 de diciembre de 2026) comprobó
+12 mapas × 31 strikes = 372 valores, 12 pestañas visitadas, 11 listas y Predictions
+cerrado. La versión actual también filtra tablas/filas/celdas visibles y rechaza
+tablas ambiguas. Los datos, bundles y manifiestos permanecen privados y fuera de
+Git. El panel no usa almacenamiento web persistente ni analítica.
 
 ## Contrato del corte
 

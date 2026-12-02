@@ -228,6 +228,7 @@ function compileBundle(bundle){
   const f=textOf(bundle,'Flow Dashboard'),of=textOf(bundle,'Options Flow'),report=textOf(bundle,'📰 Report'),dark=textOf(bundle,'Dark Pool'),flowVol=textOf(bundle,'Flow & Volatility'),surface=textOf(bundle,'📐 Volatility'),interval=textOf(bundle,'Interval Map'),market=textOf(bundle,'🗺️ Market'),position=textOf(bundle,'Positioning & Levels'),screener=textOf(bundle,'🔎 Screener');
   const calls=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Calls\\s*',1e9),puts=amountAt(of,'CALLS VS PUTS[\\s\\S]*?Puts\\s*',1e9),total=amountAt(of,'TOTAL PREMIUM\\s*',1e9);
   const inconsistencies=[];
+  if(bundle.refresh_observation?.provider_completion_verified===false)inconsistencies.push('Lectura nueva de la interfaz tras solicitar refresh a Sigma; finalización de respuesta del proveedor no acreditada por el DOM. Las horas de captura no garantizan la edad de todos los datos.');
   const coverage=Object.fromEntries(Object.entries(bundle.sections??{}).map(([k,s])=>[k,{captured_at:s.captured_at,state:s.observation?.state==='ready'?'observed':s.observation?.state??state(s.text),identity_verified:s.observation?.identity_verified===true}]));
   const ready=requiredSections.filter(k=>coverage[k]?.identity_verified&&coverage[k].state==='observed').length;
   const captureCoverage={protocol:bundle.capture_protocol??'legacy_unverified',maps_verified:strict?views.length:0,sections_visited:requiredSections.filter(k=>coverage[k]).length,sections_ready:ready,complete:strict&&ready===requiredSections.length};
@@ -289,12 +290,17 @@ const SIGMA_SECTIONS = [
 // Solo DOM visible. Esta misma lectura se usa desde el adaptador CUA de prueba.
 function readVisibleSigmaDocument() {
   const text=document.body.innerText;
-  const buttons=[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length);
+  const visible=e=>!!e.getClientRects().length;
+  const active=e=>e.getAttribute('aria-pressed')==='true'||e.getAttribute('aria-selected')==='true'||/(?:^|\s)[\w-]*_active__/.test(e.className);
+  const buttons=[...document.querySelectorAll('button,[role="button"]')].filter(visible);
+  const tables=[...document.querySelectorAll('table')].filter(visible);
+  if(tables.length>1&&buttons.some(b=>b.textContent.trim()==='Heat Map'&&active(b)))throw Error('Más de una tabla visible en Heat Map; captura ambigua.');
+  const table=tables[0];
   return {
     url:location.href,text,
-    active:buttons.filter(b=>b.getAttribute('aria-pressed')==='true'||b.getAttribute('aria-selected')==='true'||/(?:^|\s)[\w-]*_active__/.test(b.className)).map(b=>b.textContent.replace(/\s+/g,' ').trim()),
-    table:[...document.querySelectorAll('table tr')].map(r=>[...r.querySelectorAll('th,td')].slice(0,2).map(c=>c.textContent.trim())),
-    table_signature:document.querySelector('table')?.innerText??'',
+    active:buttons.filter(active).map(b=>b.textContent.replace(/\s+/g,' ').trim()),
+    table:table?[...table.querySelectorAll('tr')].filter(visible).map(r=>[...r.querySelectorAll('th,td')].filter(visible).slice(0,2).map(c=>c.textContent.trim())):[],
+    table_signature:table?.innerText??'',
     captured_at:new Date().toISOString()
   };
 }
@@ -322,7 +328,8 @@ async function captureSigmaFlow(expiration, date, driver) {
   const bundle={date,expiration,capture_protocol:'sigma-dom-v2',maps:[],sections:{},selection:{symbol:'SPX',expiration,method:'Fecha de columna, controles activos y transición de tabla comprobados en cada mapa; dos lecturas coherentes'}};
   await click('Charts');let o=await wait(o=>o.text.includes('SPX · 5m')&&/Standard & Poor.*\n[\d,]+\.\d+/s.test(o.text));
   bundle.charts={captured_at:o.captured_at,text:chartText(o)};
-  await click('Greeks Exposure');await wait(o=>o.text.includes('EXPIRATIONS'));await click('Heat Map');await wait(o=>o.table.length>1&&o.active.includes('Heat Map'));
+  await click('Greeks Exposure');await wait(o=>o.text.includes('EXPIRATIONS'));await click('↻');await click('Heat Map');await wait(o=>o.table.length>1&&o.active.includes('Heat Map'));
+  bundle.refresh_observation={control:'Refresh now (↻)',requested:true,provider_completion_verified:false,note:'Sigma reinicia el contador; no expone un fin de respuesta del proveedor verificable por DOM. Se capturan nuevas lecturas de lo mostrado, con sus edades y limitaciones.'};
   for(const [greek,code] of [['Gamma (GEX)','GEX'],['Delta (DEX)','DEX'],['Vanna (VEX)','VEX'],['Charm','Charm'],['Volga','Volga'],['Speed','Speed']]){
     for(const basis of ['OI','Vol. today']){
       const before=await driver.read(),changed=!before.active.includes(greek)||!before.active.includes(basis);
@@ -369,11 +376,13 @@ async function captureSigmaFlow(expiration, date, driver) {
   return bundle;
 }
 
-async function captureVisibleSigma(expiration,date) {
+async function captureVisibleSigma(expiration,date,{shouldStop=()=>false,progress=()=>{}}={}) {
   return captureSigmaFlow(expiration,date,{
-    read:async()=>readVisibleSigmaDocument(),
+    read:async()=>{if(shouldStop())throw Error('El panel se desconectó.');return readVisibleSigmaDocument();},
     pause:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+    report:step=>progress(step.name+' · '+(step.state??step.count+' strikes')),
     click:async name=>{
+      if(shouldStop())throw Error('El panel se desconectó.');
       // La navegación principal de Sigma también expone controles con role=button.
       const matches=[...document.querySelectorAll('button,[role="button"]')].filter(b=>b.getClientRects().length&&(b.textContent.replace(/\s+/g,' ').trim()===name||b.querySelector('[class*="scanner_analyticsTabLabel__"]')?.textContent.trim()===name));
       if(matches.length!==1)throw Error('Control no único o no disponible: '+name);

@@ -1,4 +1,12 @@
-import {CAPTURE_CODE} from './capture-code.mjs';
-document.getElementById('code').value=CAPTURE_CODE;
-document.getElementById('bookmark').href='javascript:'+encodeURIComponent(CAPTURE_CODE);
-document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(CAPTURE_CODE);document.getElementById('copy-status').textContent='Código copiado. Se ejecuta en la pestaña de SigmaTrade, con la sesión abierta.'}catch{document.getElementById('code').closest('details').open=true;document.getElementById('code').select();document.getElementById('copy-status').textContent='Selecciona y copia el código mostrado.'}});
+import {CAPTURE_CODE} from './capture-code.mjs?v=bridge-1';
+import {CONNECT_CODE} from './connect-code.mjs?v=bridge-1';
+function launcher(code,field,bookmark,button,status){
+  document.getElementById(field).value=code;
+  document.getElementById(bookmark).href='javascript:'+encodeURIComponent(code);
+  document.getElementById(button).addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(code);document.getElementById(status).textContent='Copiado. Ejecuta el código dentro de tu pestaña de SigmaTrade.';}
+    catch{document.getElementById(field).closest('details').open=true;document.getElementById(field).select();document.getElementById(status).textContent='Selecciona y copia el código mostrado.';}
+  });
+}
+launcher(CONNECT_CODE,'connect-code','connect-bookmark','connect-copy','connect-status');
+launcher(CAPTURE_CODE,'code','bookmark','copy','copy-status');

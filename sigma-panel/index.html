@@ -8,7 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Sigma · SPX Data Translator</title>
   <link rel="stylesheet" href="./styles.css">
-  <script type="module" src="./app.mjs"></script>
+  <script type="module" src="./app.mjs?v=bridge-1"></script>
 </head>
 <body>
 <main class="wrap">
@@ -18,14 +18,14 @@
   </header>
   <section class="card source-bar" aria-label="Carga y actualización">
     <div><strong id="file-name">Carga un corte de SigmaTrade</strong><p class="small muted" id="file-help">Archivo JSON del traductor · se procesa aquí, sin subirlo.</p></div>
-    <div class="actions"><button id="load" class="secondary" type="button">Cargar corte</button><button id="refresh" class="primary" type="button">↻ Refresh</button></div>
+    <p id="bridge-status" class="small" role="status">Sin enlace con Sigma.</p><p class="small"><a href="./capture.html">Conectar con la sesión de Sigma</a></p><div class="actions"><button id="reread" class="secondary" type="button" hidden>Releer archivo</button><button id="load" class="secondary" type="button">Cargar corte</button><button id="refresh" class="primary" type="button">↻ Refresh</button></div>
     <input id="file-input" type="file" accept=".json,application/json" hidden>
-    <div class="source-status small" id="read-status" aria-live="polite">Sin datos cargados. No hay conexión automática a SigmaTrade.</div>
+    <div class="source-status small" id="read-status" aria-live="polite">Sin datos cargados. Refresh requiere activar el puente en Sigma una vez por sesión.</div>
     <div id="error" class="error" role="alert" hidden></div>
     <details class="paste"><summary>O pegar un corte JSON</summary><label for="json-input" class="small">Corte normalizado de SigmaTrade</label><textarea id="json-input" rows="5" placeholder="Pega aquí el JSON del corte; no incluyas credenciales." spellcheck="false"></textarea><button id="paste-load" class="secondary" type="button">Leer corte pegado</button></details>
   </section>
   <section id="empty" class="empty card">
-    <span class="badge">INDEPENDIENTE DE LA MAC</span><h2>Tu panel, desde un navegador moderno</h2><p>Carga el corte que hayas preparado con SigmaTrade. Verás los niveles, las doce vistas de griegas y su traducción. Refresh no cambia la hora del mercado: relee un archivo actualizado.</p><p class="small muted">No se envían datos, credenciales ni órdenes. El corte permanece en memoria y se pierde al cerrar o recargar la página.</p>
+    <span class="badge">INDEPENDIENTE DE LA MAC</span><h2>Tu panel, desde un navegador moderno</h2><p>Activa el puente desde tu sesión abierta de Sigma y usa Refresh para capturar un corte nuevo, con niveles, doce vistas de griegas y flujo. Mantén las dos pestañas abiertas. También puedes importar un JSON como consulta manual.</p><p class="small muted">El puente solo lee la interfaz de Sigma. No transmite órdenes ni guarda credenciales. El corte permanece en memoria y se pierde al cerrar o recargar la página.</p>
   </section>
   <div id="dashboard" hidden>
     <div class="session-line"><span class="badge" id="session"></span><span class="small" id="capture"></span><span class="small" id="age"></span></div>
@@ -46,7 +46,7 @@
     <section class="card" role="tabpanel" id="scenario" aria-labelledby="tab-scenario" hidden><h2>Condiciones que habría que observar</h2><dl class="readings" id="scenarios"></dl><p class="small muted">Para evaluar un spread o IC de ancho 5 también faltan cotizaciones bid/ask, deltas, liquidez y gastos actuales. Este panel no calcula una entrada ni transmite órdenes.</p></section>
     <section class="card" role="tabpanel" id="quality" aria-labelledby="tab-quality" hidden><h2>Qué tan reciente y completa es esta lectura</h2><dl id="quality-list" class="readings"></dl><details><summary>Literales del mapa cargado</summary><div class="table-scroll"><table><thead><tr><th>Strike</th><th id="literal-title">Exposición</th></tr></thead><tbody id="literal-rows"></tbody></table></div></details></section>
   </div>
-  <footer class="small muted">Solo SigmaTrade · datos locales al navegador · Refresh de archivo, sin captura en vivo. <a href="./capture.html">Capturador y compilación automática</a></footer>
+  <footer class="small muted">Solo SigmaTrade · datos en memoria · Refresh desde la sesión enlazada, sin servidor local. <a href="./capture.html">Capturador y compilación automática</a></footer>
 </main>
 </body>
 </html>
