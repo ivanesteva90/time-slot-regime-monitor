@@ -32,6 +32,7 @@ jobs:
           cp dashboard.html _site/dashboard.html
           cp dashboard.html _site/index.html
           cp -R DATA _site/DATA
+          cp -R sigma-panel _site/sigma-panel
           touch _site/.nojekyll
 
       - name: Upload GitHub Pages artifact

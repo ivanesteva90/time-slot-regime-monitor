@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#07111f">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Sigma · SPX Data Translator</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs?v=bridge-1"></script>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div><div class="eyebrow">SPX · CONTEXTO INTRADÍA</div><h1>Sigma Data Translator</h1><p class="sub">Precio, griegas y flujo convertidos en una lectura que puedes contrastar.</p></div>
+    <a class="badge" href="https://web.sigma.trade/terminal/?tab=greeks" target="_blank" rel="noopener noreferrer">Fuente: SigmaTrade ↗</a>
+  </header>
+  <section class="card source-bar" aria-label="Carga y actualización">
+    <div><strong id="file-name">Carga un corte de SigmaTrade</strong><p class="small muted" id="file-help">Archivo JSON del traductor · se procesa aquí, sin subirlo.</p></div>
+    <p id="bridge-status" class="small" role="status">Sin enlace con Sigma.</p><p class="small"><a href="./capture.html">Conectar con la sesión de Sigma</a></p><div class="actions"><button id="reread" class="secondary" type="button" hidden>Releer archivo</button><button id="load" class="secondary" type="button">Cargar corte</button><button id="refresh" class="primary" type="button">↻ Refresh</button></div>
+    <input id="file-input" type="file" accept=".json,application/json" hidden>
+    <div class="source-status small" id="read-status" aria-live="polite">Sin datos cargados. Refresh requiere activar el puente en Sigma una vez por sesión.</div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <details class="paste"><summary>O pegar un corte JSON</summary><label for="json-input" class="small">Corte normalizado de SigmaTrade</label><textarea id="json-input" rows="5" placeholder="Pega aquí el JSON del corte; no incluyas credenciales." spellcheck="false"></textarea><button id="paste-load" class="secondary" type="button">Leer corte pegado</button></details>
+  </section>
+  <section id="empty" class="empty card">
+    <span class="badge">INDEPENDIENTE DE LA MAC</span><h2>Tu panel, desde un navegador moderno</h2><p>Activa el puente desde tu sesión abierta de Sigma y usa Refresh para capturar un corte nuevo, con niveles, doce vistas de griegas y flujo. Mantén las dos pestañas abiertas. También puedes importar un JSON como consulta manual.</p><p class="small muted">El puente solo lee la interfaz de Sigma. No transmite órdenes ni guarda credenciales. El corte permanece en memoria y se pierde al cerrar o recargar la página.</p>
+  </section>
+  <div id="dashboard" hidden>
+    <div class="session-line"><span class="badge" id="session"></span><span class="small" id="capture"></span><span class="small" id="age"></span></div>
+    <p class="small warn" id="quality-flags" role="status" hidden></p>
+    <section class="stats" aria-label="Resumen del corte">
+      <div class="card stat"><span class="eyebrow">SPX · PRECIO DEL CORTE</span><strong id="spot">—</strong><span class="small muted" id="spot-detail"></span></div>
+      <div class="card stat"><span class="eyebrow">VIX · SEGÚN SIGMA</span><strong id="vix">—</strong><span class="small muted" id="vix-detail"></span></div>
+      <div class="card stat"><span class="eyebrow">GEX NETO · CABECERA</span><strong id="net-gex">—</strong><span class="small muted" id="gex-detail"></span></div>
+    </section>
+    <section class="card reading"><div class="eyebrow">LECTURA DEL CORTE · INTERPRETACIÓN</div><h2 id="overview-title"></h2><p id="overview-detail"></p><p class="small muted">GEX es contexto de régimen. No hay entrada automática, probabilidad calculada ni garantía de que un nivel contenga el precio.</p></section>
+    <div class="layout">
+      <section class="card"><div class="card-title"><h2>Precio frente a niveles</h2><span class="small muted">Distancia al spot</span></div><div id="levels-chart" class="chart"></div><p class="small muted">Izquierda: nivel bajo el precio. Derecha: nivel por encima. Las referencias pertenecen a métricas distintas.</p></section>
+      <section class="card"><div class="card-title"><h2>Griegas traducidas</h2><span class="badge" id="map-expiry"></span></div><div class="controls"><label>Griega<select id="greek"><option>GEX</option><option>DEX</option><option>Vanna</option><option>Charm</option><option>Volga</option><option>Speed</option></select></label><label>Base<select id="basis"><option value="OI">Open interest</option><option value="Vol">Volumen de hoy</option></select></label></div><div id="greek-chart" class="chart"></div><p class="small muted" id="map-scope"></p></section>
+    </div>
+    <section class="card translation" aria-live="polite"><div class="eyebrow">DATO → SIGNIFICADO → LÍMITE</div><h2 id="greek-question"></h2><p id="greek-observation"></p><p id="greek-meaning"></p><p id="greek-transition"></p><p class="small muted" id="greek-base"></p></section>
+    <nav class="tabs" role="tablist" aria-label="Secciones del informe"><button type="button" id="tab-cross" aria-controls="cross" aria-selected="true" role="tab">Cruce de datos</button><button type="button" id="tab-scenario" aria-controls="scenario" aria-selected="false" role="tab">Escenarios</button><button type="button" id="tab-quality" aria-controls="quality" aria-selected="false" role="tab">Horas y cobertura</button></nav>
+    <section class="card" role="tabpanel" id="cross" aria-labelledby="tab-cross"><h2>Lo que coincide y lo que requiere contraste</h2><dl id="cross-list" class="readings"></dl></section>
+    <section class="card" role="tabpanel" id="scenario" aria-labelledby="tab-scenario" hidden><h2>Condiciones que habría que observar</h2><dl class="readings" id="scenarios"></dl><p class="small muted">Para evaluar un spread o IC de ancho 5 también faltan cotizaciones bid/ask, deltas, liquidez y gastos actuales. Este panel no calcula una entrada ni transmite órdenes.</p></section>
+    <section class="card" role="tabpanel" id="quality" aria-labelledby="tab-quality" hidden><h2>Qué tan reciente y completa es esta lectura</h2><dl id="quality-list" class="readings"></dl><details><summary>Literales del mapa cargado</summary><div class="table-scroll"><table><thead><tr><th>Strike</th><th id="literal-title">Exposición</th></tr></thead><tbody id="literal-rows"></tbody></table></div></details></section>
+  </div>
+  <footer class="small muted">Solo SigmaTrade · datos en memoria · Refresh desde la sesión enlazada, sin servidor local. <a href="./capture.html">Capturador y compilación automática</a></footer>
+</main>
+</body>
+</html>
