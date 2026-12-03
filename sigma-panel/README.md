@@ -28,10 +28,20 @@ valida petición/remitente/timestamps y recibe solo el modelo compilado, sin DOM
 bruto ni archivo manual. Dos lecturas nuevas del DOM no acreditan actualización
 uniforme del proveedor: se conservan edades, avisos y estado de mercado.
 
-Estado: 50 pruebas locales pasan (incluyen worker con APIs simuladas y cliente de
-página). No equivalen a dos Refresh contra Sigma real. Pendientes: autorización e
-instalación de extensión en Chrome, sesión Sigma de ese perfil y validación E2E,
-incluida espera de más de 30s y recarga. Mercado abierto aún no validado.
+Estado de la versión 0.1.0: 50 pruebas locales pasan. La extensión fue instalada
+por la UI de Chrome con autorización, se inició sesión normalmente en Sigma y se
+comprobaron dos Refresh reales con ventanas de captura distintas, sin importar ni
+pegar JSON. El segundo funcionó después de una espera explícita superior a 30s.
+Se verificaron las doce vistas del panel, 31 strikes por vista. Las capturas se
+realizaron después del cierre; Predictions mostró Market Closed y se conservaron
+los avisos del proveedor. No se acreditó terminación efectiva del worker.
+
+Precondiciones comprobadas: mismo perfil de Chrome, ambas pestañas abiertas,
+Charts configurado con SPX a 5m y 15m, y vencimiento 0DTE explícito. Un primer
+intento con SPY30m se detuvo sin sustituir datos; se ajustó Charts por UI. Siguen
+pendientes mercado abierto, recarga posterior de ambas páginas y sesión expirada.
+El README del ZIP refleja su estado al construirse; se conserva el paquete 0.1.0
+probado sin modificar su contenido. La evidencia detallada permanece privada.
 
 ## Alternativa anterior: puente efímero por sesión
 
